@@ -1,0 +1,4625 @@
+# -*- coding: utf-8 -*-
+import psycopg2
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QLineEdit,
+    QMessageBox, QComboBox
+)
+from PySide6.QtGui import QFont
+
+from bolum_penceresi import BolumPenceresi
+from derslik_penceresi import DerslikPenceresi
+
+
+# ------------------ Veritabanı Bağlantısı ------------------
+def get_db_connection():
+    try:
+        conn = psycopg2.connect(
+            dbname="sinav_takvimi",
+            user="postgres",
+            password="1315",
+            host="localhost",
+            port="5432"
+        )
+        conn.autocommit = True
+        return conn
+    except Exception as e:
+        QMessageBox.critical(None, "Veritabanı Hatası",
+                             f"Bağlantı kurulamadı:\n{e}")
+        return None
+
+
+# ------------------ Admin Paneli ------------------
+class AdminPanel(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.rol = "Admin"
+        self.setWindowTitle("Sınav Takvimi - Admin Paneli")
+        self.setGeometry(200, 200, 600, 550)
+
+        ana_layout = QVBoxLayout()
+
+        # Başlık
+        baslik = QLabel("👑 Admin Paneli")
+        baslik.setFont(QFont("Arial", 16, QFont.Bold))
+        ana_layout.addWidget(baslik)
+
+        bilgi = QLabel(
+            "Admin olarak tüm bölümlere erişebilir, kullanıcıları ve koordinatörleri yönetebilirsin."
+        )
+        bilgi.setWordWrap(True)
+        ana_layout.addWidget(bilgi)
+
+        # 🔹 1️⃣ Bölümler alanı
+        ana_layout.addWidget(QLabel("📘 Bölümler:"))
+        self.ekle_bolum_listesi(ana_layout)
+
+        # 🔹 2️⃣ Yeni Koordinatör Ekleme Alanı
+        ana_layout.addWidget(QLabel("\n👤 Yeni Koordinatör Ekle"))
+        self.ekle_koordinator_formu(ana_layout)
+
+        # 🔹 3️⃣ Çıkış Butonu
+        cikis_btn = QPushButton("🚪 Çıkış Yap")
+        cikis_btn.clicked.connect(self.close)
+        ana_layout.addWidget(cikis_btn)
+
+        self.setLayout(ana_layout)
+        # 🌙 Ortak stil yükle
+        with open("style.qss", "r") as f:
+            self.setStyleSheet(f.read())
+
+    # ------------------ Bölüm Listesi ------------------
+
+    def ekle_bolum_listesi(self, ana_layout):
+        conn = get_db_connection()
+        if not conn:
+            ana_layout.addWidget(QLabel("⚠️ Bölümler alınamadı."))
+            return
+
+        try:
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+            cur.execute(
+                "SELECT bolum_id, bolum_adi FROM bolum ORDER BY bolum_id;")
+            bolumler = cur.fetchall()
+            cur.close()
+        except Exception as e:
+            ana_layout.addWidget(QLabel(f"[UYARI] Bölümler alınamadı:\n{e}"))
+            conn.close()
+            return
+        conn.close()
+
+        # Her bölüm için satır düzeni
+        for bolum_id, bolum_adi in bolumler:
+            satir_layout = QHBoxLayout()
+            lbl = QLabel(f"🏛️ {bolum_adi}")
+            lbl.setFont(QFont("Arial", 11, QFont.Bold))
+            satir_layout.addWidget(lbl)
+
+            # 🔸 Bölümü koordinatör gibi görüntüle
+            goruntule_btn = QPushButton(
+                "👀 Bölümü Görüntüle (Koordinatör Olarak)")
+            goruntule_btn.clicked.connect(
+                lambda _, bid=bolum_id: self.bolum_penceresini_ac(
+                    bid, "admin_koordinator")
+            )
+            satir_layout.addWidget(goruntule_btn)
+
+            # 🔸 Derslik Girişi butonu
+            derslik_btn = QPushButton("🏫 Derslik Girişi")
+            derslik_btn.clicked.connect(
+                lambda _, bid=bolum_id: self.derslik_penceresini_ac(bid))
+            satir_layout.addWidget(derslik_btn)
+
+            ana_layout.addLayout(satir_layout)
+
+    # ------------------ Bölüm Penceresini Aç ------------------
+    def bolum_penceresini_ac(self, bolum_id, rol="admin_koordinator"):
+        """Admin isterse bir bölümü koordinatör görünümünde açabilir."""
+        try:
+            self.bolum_penceresi = BolumPenceresi(bolum_id, rol=rol)
+            self.bolum_penceresi.show()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Bölüm penceresi açılamadı:\n{e}")
+
+    # ------------------ Derslik Penceresini Aç ------------------
+    def derslik_penceresini_ac(self, bolum_id=None):
+        try:
+            self.derslik_penceresi = DerslikPenceresi(
+                bolum_id, rol=self.rol)
+            self.derslik_penceresi.derslik_eklendi.connect(
+                self.derslik_eklendi_handler)
+            self.derslik_penceresi.show()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Derslik penceresi açılamadı:\n{e}")
+
+    def derslik_eklendi_handler(self):
+        # Derslik eklenince menüleri anında aç
+        for buton in self.findChildren(QPushButton):
+            if any(txt in buton.text() for txt in ["Ders Listesi", "Öğrenci Listesi", "Sınav Planlama"]):
+                buton.setEnabled(True)
+        QMessageBox.information(
+            self, "Bilgi", "Yeni derslik eklendi, menüler aktifleşti 🎉")
+
+    # ------------------ Koordinatör Ekleme Formu ------------------
+    def ekle_koordinator_formu(self, ana_layout):
+        form_layout = QVBoxLayout()
+
+        self.ad_input = QLineEdit()
+        self.ad_input.setPlaceholderText("Ad")
+        form_layout.addWidget(self.ad_input)
+
+        self.soyad_input = QLineEdit()
+        self.soyad_input.setPlaceholderText("Soyad")
+        form_layout.addWidget(self.soyad_input)
+
+        self.email_input = QLineEdit()
+        self.email_input.setPlaceholderText("E-posta")
+        form_layout.addWidget(self.email_input)
+
+        self.sifre_input = QLineEdit()
+        self.sifre_input.setPlaceholderText("Şifre")
+        self.sifre_input.setEchoMode(QLineEdit.Password)
+        form_layout.addWidget(self.sifre_input)
+
+        # 🔸 Bölüm Seçimi
+        self.bolum_combo = QComboBox()
+        conn = get_db_connection()
+        if conn:
+            try:
+                cur = conn.cursor()
+                cur.execute("SET search_path TO bilgisayar;")
+                cur.execute(
+                    "SELECT bolum_id, bolum_adi FROM bolum ORDER BY bolum_id;")
+                bolumler = cur.fetchall()
+                cur.close()
+                for bolum_id, bolum_adi in bolumler:
+                    self.bolum_combo.addItem(bolum_adi, bolum_id)
+            except Exception as e:
+                QMessageBox.warning(self, "Uyarı", f"Bölümler alınamadı:\n{e}")
+            finally:
+                conn.close()
+        form_layout.addWidget(self.bolum_combo)
+
+        ekle_btn = QPushButton("➕ Koordinatör Ekle")
+        ekle_btn.clicked.connect(self.koordinator_ekle)
+        form_layout.addWidget(ekle_btn)
+
+        ana_layout.addLayout(form_layout)
+
+    # ------------------ Yeni Koordinatör Ekle ------------------
+    def koordinator_ekle(self):
+        ad = self.ad_input.text().strip()
+        soyad = self.soyad_input.text().strip()
+        email = self.email_input.text().strip()
+        sifre = self.sifre_input.text().strip()
+        bolum_id = self.bolum_combo.currentData()
+
+        if not (ad and soyad and email and sifre):
+            QMessageBox.warning(self, "Uyarı", "Lütfen tüm alanları doldurun!")
+            return
+
+        conn = get_db_connection()
+        if not conn:
+            return
+
+        try:
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+            cur.execute("""
+                INSERT INTO kullanici (ad, soyad, email, sifre_hash, rol, bolum_id)
+                VALUES (%s, %s, %s, %s, %s, %s);
+            """, (ad, soyad, email, sifre, "koordinator", bolum_id))
+            conn.commit()
+            cur.close()
+
+            QMessageBox.information(
+                self, "Başarılı", "✅ Koordinatör başarıyla eklendi!")
+
+            self.ad_input.clear()
+            self.soyad_input.clear()
+            self.email_input.clear()
+            self.sifre_input.clear()
+
+        except Exception as e:
+            QMessageBox.critical(self, "Hata", f"Koordinatör eklenemedi:\n{e}")
+        finally:
+            conn.close()
+
+# -*- coding: utf-8 -*-
+import psycopg2
+import pandas as pd
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+    QLineEdit, QPushButton, QFileDialog, QTableWidget, QTableWidgetItem, QMessageBox
+)
+from PySide6.QtGui import QFont
+
+# 🧩 Alt pencereler
+from derslik_penceresi import DerslikPenceresi
+from ders_yukle_penceresi import DersYuklePenceresi
+from ogrenci_yukle_penceresi import OgrenciYuklePenceresi
+from sinav_planlama_penceresi import SinavPlanlamaPenceresi
+from ogrenci_listesi_menu import OgrenciListesiPenceresi
+from ders_listesi_menu import DersListesiPenceresi
+from kisitlar_penceresi import KisitlarPenceresi
+from oturma_plani_penceresi import OturmaPlaniPenceresi
+
+
+SCHEMA = "bilgisayar"
+
+# ------------------ Veritabanı bağlantısı ------------------
+
+
+def get_db_connection():
+    try:
+        return psycopg2.connect(
+            dbname="sinav_takvimi",
+            user="postgres",
+            password="1315",
+            host="localhost",
+            port="5432"
+        )
+    except Exception as e:
+        print("❌ Veritabanı hatası:", e)
+        return None
+
+
+# ------------------ Bölüm Penceresi ------------------
+class BolumPenceresi(QWidget):
+    def __init__(self, bolum_id=None, rol="admin"):
+        super().__init__()
+        self.bolum_id = bolum_id
+        self.rol = rol
+
+        self.setWindowTitle("Bölüm Yönetimi")
+        self.setGeometry(250, 250, 700, 520)
+
+        ana_layout = QVBoxLayout()
+
+        baslik = QLabel("🏛️ Bölüm Yönetim Paneli")
+        baslik.setFont(QFont("Arial", 14, QFont.Bold))
+        ana_layout.addWidget(baslik)
+
+        # ----------- ADMIN GÖRÜNÜMÜ -----------
+        if self.rol == "admin":
+            self.tablo = QTableWidget()
+            self.tablo.setColumnCount(2)
+            self.tablo.setHorizontalHeaderLabels(["Bölüm ID", "Bölüm Adı"])
+            ana_layout.addWidget(self.tablo)
+
+            ekle_layout = QHBoxLayout()
+            self.bolum_adi_input = QLineEdit()
+            self.bolum_adi_input.setPlaceholderText("Yeni bölüm adı giriniz")
+            ekle_layout.addWidget(self.bolum_adi_input)
+
+            ekle_btn = QPushButton("Ekle")
+            ekle_btn.clicked.connect(self.bolum_ekle)
+            ekle_layout.addWidget(ekle_btn)
+            ana_layout.addLayout(ekle_layout)
+
+            buton_layout = QHBoxLayout()
+            yenile_btn = QPushButton("Yenile")
+            yenile_btn.clicked.connect(self.verileri_yukle)
+            buton_layout.addWidget(yenile_btn)
+
+            sil_btn = QPushButton("Seçili Bölümü Sil")
+            sil_btn.clicked.connect(self.bolum_sil)
+            buton_layout.addWidget(sil_btn)
+            ana_layout.addLayout(buton_layout)
+
+            self.verileri_yukle()
+
+        # ----------- KOORDİNATÖR GÖRÜNÜMÜ -----------
+        elif self.rol in ("koordinator", "admin_koordinator"):
+            self.bolum_label = QLabel()
+            self.bolum_label.setFont(QFont("Arial", 12, QFont.Bold))
+            ana_layout.addWidget(self.bolum_label)
+            self.bolum_bilgisi_getir()
+
+            # --- İşlem Butonları ---
+            islem_layout = QVBoxLayout()
+
+            # 🏫 DERSLİK YÖNETİMİ
+            self.derslik_btn = QPushButton("🏫 Derslik Yönetimi")
+            self.derslik_btn.clicked.connect(self.derslik_penceresini_ac)
+            islem_layout.addWidget(self.derslik_btn)
+
+            # 📘 DERS LİSTESİ YÜKLE
+            self.ders_btn = QPushButton("📘 Ders Listesi Yükle")
+            self.ders_btn.clicked.connect(self.ders_yukle_penceresini_ac)
+            islem_layout.addWidget(self.ders_btn)
+
+            # 👩‍🎓 ÖĞRENCİ LİSTESİ YÜKLE
+            self.ogrenci_btn = QPushButton("👩‍🎓 Öğrenci Listesi Yükle")
+            self.ogrenci_btn.clicked.connect(self.ogrenci_yukle_penceresini_ac)
+            islem_layout.addWidget(self.ogrenci_btn)
+
+            # 📅 SINAV PROGRAMI OLUŞTUR (başta gizli)
+            self.sinav_programi_btn = QPushButton("📅 Sınav Programı Oluştur")
+            self.sinav_programi_btn.setVisible(False)
+            self.sinav_programi_btn.clicked.connect(
+                self.sinav_planlama_penceresini_ac)
+            islem_layout.addWidget(self.sinav_programi_btn)
+
+            self.oturma_plani_btn = QPushButton("🪑 Oturma Planı")
+            self.oturma_plani_btn.clicked.connect(
+                self.oturma_plani_penceresini_ac)
+            # sınav planı sonrası aktif olabilir
+            self.oturma_plani_btn.setVisible(True)
+            islem_layout.addWidget(self.oturma_plani_btn)
+
+            # 🗂️ ÖĞRENCİ LİSTESİ MENÜSÜ
+            ogrenci_liste_btn = QPushButton("🗂️ Öğrenci Listesi Menüsü")
+            ogrenci_liste_btn.clicked.connect(
+                self.ogrenci_listesi_penceresini_ac)
+            islem_layout.addWidget(ogrenci_liste_btn)
+
+            # 📚 DERS LİSTESİ MENÜSÜ
+            ders_liste_btn = QPushButton("📚 Ders Listesi Menüsü")
+            ders_liste_btn.clicked.connect(self.ders_listesi_penceresini_ac)
+            islem_layout.addWidget(ders_liste_btn)
+
+            self.btn_excel = QPushButton("📤 Sınav Programını Excel'e Aktar")
+            self.btn_excel.clicked.connect(self.excele_aktar)
+            islem_layout.addWidget(self.btn_excel)
+
+            # 🔄 Durumu Yenile (gizli buton – debug için istersen göster)
+            self.yenile_durum_btn = QPushButton("🔄 Excel Durumunu Yenile")
+            self.yenile_durum_btn.clicked.connect(
+                self.guncelle_sinav_programi_butonu)
+            self.yenile_durum_btn.setVisible(False)  # istersen True yap
+            islem_layout.addWidget(self.yenile_durum_btn)
+
+            ana_layout.addLayout(islem_layout)
+
+            # ⚠️ DERSLİK KONTROLÜ
+            if not self.derslik_var_mi(self.bolum_id):
+                self.ders_btn.setEnabled(False)
+                self.ogrenci_btn.setEnabled(False)
+                self.sinav_programi_btn.setEnabled(False)
+                QMessageBox.warning(
+                    self,
+                    "Uyarı",
+                    "Bu bölüm için henüz derslik bilgisi girilmemiş.\n"
+                    "Lütfen önce en az bir derslik ekleyin.\n\n"
+                    "Ders ve öğrenci yükleme menüleri bu işlemden sonra aktif olacaktır."
+                )
+            else:
+                # Derslik varsa Excel durumuna göre 'Sınav Programı' butonunu yönet
+                self.guncelle_sinav_programi_butonu()
+
+        self.setLayout(ana_layout)
+        # 🌙 Ortak stil yükle
+        with open("style.qss", "r") as f:
+            self.setStyleSheet(f.read())
+
+    # ------------------ Yardımcı DB kontrolleri ------------------
+
+    @staticmethod
+    def derslik_var_mi(bolum_id: int) -> bool:
+        """Belirtilen bölümde en az 1 derslik olup olmadığını kontrol eder."""
+        try:
+            conn = get_db_connection()
+            if not conn:
+                return False
+            cur = conn.cursor()
+            cur.execute(f"SET search_path TO {SCHEMA};")
+            cur.execute(
+                "SELECT COUNT(*) FROM derslik WHERE bolum_id = %s;", (bolum_id,))
+            sayi = cur.fetchone()[0]
+            conn.close()
+            return sayi > 0
+        except Exception as e:
+            print("❌ Derslik kontrolü hatası:", e)
+            return False
+
+    def ders_var_mi(self) -> bool:
+        """Bu bölüm için ders listesi yüklenmiş mi?"""
+        try:
+            conn = get_db_connection()
+            if not conn:
+                return False
+            cur = conn.cursor()
+            cur.execute(f"SET search_path TO {SCHEMA};")
+            cur.execute(
+                "SELECT COUNT(*) FROM ders WHERE bolum_id = %s;", (self.bolum_id,))
+            sayi = cur.fetchone()[0]
+            conn.close()
+            return sayi > 0
+        except Exception as e:
+            print("❌ Ders kontrolü hatası:", e)
+            return False
+
+    def ogrenci_var_mi(self) -> bool:
+        """Bu bölüm için öğrenci listesi yüklenmiş mi?"""
+        try:
+            conn = get_db_connection()
+            if not conn:
+                return False
+            cur = conn.cursor()
+            cur.execute(f"SET search_path TO {SCHEMA};")
+            cur.execute(
+                "SELECT COUNT(*) FROM ogrenci WHERE bolum_id = %s;", (self.bolum_id,))
+            sayi = cur.fetchone()[0]
+            conn.close()
+            return sayi > 0
+        except Exception as e:
+            print("❌ Öğrenci kontrolü hatası:", e)
+            return False
+
+    def guncelle_sinav_programi_butonu(self):
+        """Excel'ler yüklendiyse 'Sınav Programı Oluştur' butonunu görünür yap."""
+        if not self.bolum_id:
+            self.sinav_programi_btn.setVisible(False)
+            return
+
+        ders_ok = self.ders_var_mi()
+        ogr_ok = self.ogrenci_var_mi()
+
+        # Ders/Öğrenci butonlarını da derslik durumuna göre aç/kapat
+        derslik_ok = self.derslik_var_mi(self.bolum_id)
+        self.ders_btn.setEnabled(derslik_ok)
+        self.ogrenci_btn.setEnabled(derslik_ok)
+
+        hazir = ders_ok and ogr_ok and derslik_ok
+        self.sinav_programi_btn.setVisible(hazir)
+        self.sinav_programi_btn.setEnabled(hazir)
+
+        # İstersen bilgi mesajı
+        # if hazir:
+        #     QMessageBox.information(self, "Hazır", "Excel yüklemeleri tamam. Sınav programını oluşturabilirsiniz.")
+
+    # ------------------ ADMIN ------------------
+    def verileri_yukle(self):
+        conn = get_db_connection()
+        if not conn:
+            QMessageBox.critical(self, "Hata", "Veritabanına bağlanılamadı!")
+            return
+
+        cur = conn.cursor()
+        cur.execute(f"SET search_path TO {SCHEMA};")
+        cur.execute("SELECT bolum_id, bolum_adi FROM bolum ORDER BY bolum_id;")
+        veriler = cur.fetchall()
+        conn.close()
+
+        self.tablo.setRowCount(len(veriler))
+        for i, satir in enumerate(veriler):
+            self.tablo.setItem(i, 0, QTableWidgetItem(str(satir[0])))
+            self.tablo.setItem(i, 1, QTableWidgetItem(satir[1]))
+
+    def bolum_ekle(self):
+        bolum_adi = self.bolum_adi_input.text().strip()
+        if not bolum_adi:
+            QMessageBox.warning(self, "Uyarı", "Bölüm adı boş olamaz!")
+            return
+
+        conn = get_db_connection()
+        if not conn:
+            QMessageBox.critical(self, "Hata", "Veritabanına bağlanılamadı!")
+            return
+
+        cur = conn.cursor()
+        cur.execute(f"SET search_path TO {SCHEMA};")
+        cur.execute("INSERT INTO bolum (bolum_adi) VALUES (%s);", (bolum_adi,))
+        conn.commit()
+        conn.close()
+
+        self.bolum_adi_input.clear()
+        QMessageBox.information(self, "Başarılı", "Bölüm eklendi!")
+        self.verileri_yukle()
+
+    def bolum_sil(self):
+        secili_satir = self.tablo.currentRow()
+        if secili_satir == -1:
+            QMessageBox.warning(self, "Uyarı", "Silmek için bir satır seçin!")
+            return
+
+        bolum_id = self.tablo.item(secili_satir, 0).text()
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute(f"SET search_path TO {SCHEMA};")
+        cur.execute("DELETE FROM bolum WHERE bolum_id = %s;", (bolum_id,))
+        conn.commit()
+        conn.close()
+
+        QMessageBox.information(self, "Silindi", "Bölüm silindi!")
+        self.verileri_yukle()
+
+    # ------------------ KOORDİNATÖR ------------------
+    def bolum_bilgisi_getir(self):
+        if not self.bolum_id:
+            self.bolum_label.setText("Bölüm bilgisi bulunamadı.")
+            return
+
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute(f"SET search_path TO {SCHEMA};")
+        cur.execute(
+            "SELECT bolum_adi FROM bolum WHERE bolum_id = %s;", (self.bolum_id,))
+        sonuc = cur.fetchone()
+        conn.close()
+
+        if sonuc:
+            self.bolum_label.setText(f"📘 Bölüm: {sonuc[0]}")
+        else:
+            self.bolum_label.setText("Bölüm bulunamadı.")
+
+    # ------------------ ALT PENCERELER ------------------
+    def derslik_penceresini_ac(self):
+        try:
+            self.derslik_penceresi = DerslikPenceresi(
+                self.bolum_id, rol=self.rol)
+            # Derslik eklenince ders/öğrenci butonlarını tekrar değerlendir
+            if hasattr(self.derslik_penceresi, "derslik_eklendi"):
+                self.derslik_penceresi.derslik_eklendi.connect(
+                    self.guncelle_sinav_programi_butonu)
+            self.derslik_penceresi.show()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Derslik penceresi açılamadı:\n{e}")
+
+    def ders_yukle_penceresini_ac(self):
+        try:
+            self.ders_yukle_penceresi = DersYuklePenceresi(
+                self.bolum_id, rol=self.rol)
+            # Yükleme penceresi tamam sinyali gönderiyorsa yakala
+            if hasattr(self.ders_yukle_penceresi, "yukleme_bitti"):
+                self.ders_yukle_penceresi.yukleme_bitti.connect(
+                    self.guncelle_sinav_programi_butonu)
+            self.ders_yukle_penceresi.show()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Ders yükleme penceresi açılamadı:\n{e}")
+
+    def ogrenci_yukle_penceresini_ac(self):
+        try:
+            self.ogrenci_yukle_penceresi = OgrenciYuklePenceresi(
+                self.bolum_id, rol=self.rol)
+            if hasattr(self.ogrenci_yukle_penceresi, "yukleme_bitti"):
+                self.ogrenci_yukle_penceresi.yukleme_bitti.connect(
+                    self.guncelle_sinav_programi_butonu)
+            self.ogrenci_yukle_penceresini_ac_last = True
+            self.ogrenci_yukle_penceresini_ac = self.ogrenci_yukle_penceresi.show
+            self.ogrenci_yukle_penceresini_ac()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Öğrenci yükleme penceresi açılamadı:\n{e}")
+
+    def sinav_planlama_penceresini_ac(self):
+        try:
+            # Buton görünürse zaten ders/öğrenci/ derslik tamamdır
+            self.sinav_penceresi = SinavPlanlamaPenceresi(
+                self.bolum_id, rol=self.rol)
+            self.sinav_penceresi.show()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Sınav planlama penceresi açılamadı:\n{e}")
+
+    def ogrenci_listesi_penceresini_ac(self):
+        try:
+            self.ogrenci_penceresi = OgrenciListesiPenceresi()
+            self.ogrenci_penceresi.show()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Öğrenci Listesi Menüsü açılamadı:\n{e}")
+
+    def ders_listesi_penceresini_ac(self):
+        try:
+            self.ders_liste_penceresi = DersListesiPenceresi()
+            self.ders_liste_penceresi.show()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Ders Listesi Menüsü açılamadı:\n{e}")
+    from kisitlar_penceresi import KisitlarPenceresi
+
+    def sinav_planlama_penceresini_ac(self):
+        try:
+            self.kisit_penceresi = KisitlarPenceresi(
+                self.bolum_id, rol=self.rol)
+            self.kisit_penceresi.show()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Kısıtlar penceresi açılamadı:\n{e}")
+    # ------------------ OTURMA PLANI PENCERESİ ------------------
+
+    def oturma_plani_penceresini_ac(self):
+        try:
+            # Burada bolum_id parametresini geçmeniz gerekiyor
+            self.oturma_penceresi = OturmaPlaniPenceresi(self.bolum_id)
+            self.oturma_penceresi.show()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Oturma Planı penceresi açılamadı:\n{e}")
+
+    def excele_aktar(self):
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            cur.execute("""
+                SELECT 
+                    COALESCE(d.sinif, 0) AS sinif,
+                    s.tarih,
+                    s.saat,
+                    d.ders_adi,
+                    dl.derslik_adi,
+                    s.sure
+                FROM sinav s
+                JOIN ders d ON s.ders_id = d.ders_id
+                JOIN sinav_derslik sd ON s.sinav_id = sd.sinav_id
+                JOIN derslik dl ON sd.derslik_id = dl.derslik_id
+                WHERE d.bolum_id = %s
+                ORDER BY d.sinif, s.tarih, s.saat;
+            """, (self.bolum_id,))
+            rows = cur.fetchall()
+            conn.close()
+
+            if not rows:
+                QMessageBox.information(
+                    self, "Bilgi", "Bu bölüme ait sınav bulunamadı.")
+                return
+
+            yol, _ = QFileDialog.getSaveFileName(
+                self, "Excel'e Kaydet", "bolum_sinav_programi.xlsx", "Excel (*.xlsx)"
+            )
+            if not yol:
+                return
+
+            import pandas as pd
+
+            with pd.ExcelWriter(yol, engine="xlsxwriter") as writer:
+                workbook = writer.book
+                worksheet = workbook.add_worksheet("Sınav Programı")
+                writer.sheets["Sınav Programı"] = worksheet
+
+                # 🎨 Biçimler
+                header_fmt = workbook.add_format({
+                    "bold": True, "align": "center", "valign": "vcenter",
+                    "bg_color": "#4472C4", "font_color": "white", "border": 1
+                })
+                cell_fmt = workbook.add_format({
+                    "border": 1, "valign": "vcenter", "align": "center"
+                })
+                sinif_fmt = workbook.add_format({
+                    "bold": True, "font_color": "#1F4E78",
+                    "bg_color": "#D9E1F2", "align": "center",
+                    "valign": "vcenter", "border": 1
+                })
+
+                # 🧩 Sütun başlıkları
+                headers = ["Tarih", "Saat", "Ders Adı", "Derslik", "Süre (dk)"]
+                worksheet.write_row(0, 1, headers, header_fmt)
+                worksheet.set_column("A:A", 18)
+                worksheet.set_column("B:B", 14)
+                worksheet.set_column("C:C", 30)
+                worksheet.set_column("D:D", 20)
+                worksheet.set_column("E:E", 12)
+                worksheet.set_row(0, 25)
+
+                row_idx = 1
+                current_sinif = None
+
+                for sinif, tarih, saat, ders, derslik, sure in rows:
+                    if sinif != current_sinif:
+                        # 🔹 Ortalanmış, birleşik sınıf başlığı
+                        worksheet.merge_range(
+                            row_idx, 0, row_idx, 5, f"{sinif}. Sınıf", sinif_fmt)
+                        current_sinif = sinif
+                        row_idx += 1
+
+                    worksheet.write(row_idx, 1, str(tarih), cell_fmt)
+                    worksheet.write(row_idx, 2, str(saat), cell_fmt)
+                    worksheet.write(row_idx, 3, ders, cell_fmt)
+                    worksheet.write(row_idx, 4, derslik, cell_fmt)
+                    worksheet.write(row_idx, 5, str(sure), cell_fmt)
+                    row_idx += 1
+
+            QMessageBox.information(
+                self, "Başarılı",
+                f"Excel dosyası biçimli ve ortalanmış sınıf başlıklarıyla oluşturuldu:\n{yol}"
+            )
+
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Excel dosyası oluşturulamadı:\n{e}")
+
+# -*- coding: utf-8 -*-
+import psycopg2
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QHBoxLayout, QVBoxLayout,
+    QListWidget, QLabel, QMessageBox, QListWidgetItem
+)
+from PySide6.QtGui import QFont
+from PySide6.QtCore import Qt
+
+
+# ------------------ Veritabanı bağlantısı ------------------
+def get_db_connection():
+    return psycopg2.connect(
+        dbname="sinav_takvimi",
+        user="postgres",
+        password="1315",
+        host="localhost",
+        port="5432"
+    )
+
+
+# ------------------ DERS LİSTESİ PENCERESİ ------------------
+class DersListesiPenceresi(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("📚 Ders Listesi Menüsü")
+        self.setGeometry(300, 200, 850, 500)
+
+        ana = QHBoxLayout(self)
+
+        # Sol panel: Dersler
+        sol = QVBoxLayout()
+        lbl_sol = QLabel("📘 Dersler")
+        lbl_sol.setFont(QFont("Arial", 12, QFont.Bold))
+        self.ders_listesi = QListWidget()
+        self.ders_listesi.setFont(QFont("Arial", 10))
+        self.ders_listesi.itemClicked.connect(self.ders_secildi)
+        sol.addWidget(lbl_sol)
+        sol.addWidget(self.ders_listesi)
+
+        # Sağ panel: Öğrenciler
+        sag = QVBoxLayout()
+        lbl_sag = QLabel("👩‍🎓 Bu Dersi Alan Öğrenciler")
+        lbl_sag.setFont(QFont("Arial", 12, QFont.Bold))
+        self.ogrenci_listesi = QListWidget()
+        self.ogrenci_listesi.setFont(QFont("Arial", 10))
+        sag.addWidget(lbl_sag)
+        sag.addWidget(self.ogrenci_listesi)
+
+        ana.addLayout(sol, 2)
+        ana.addLayout(sag, 3)
+
+        # Başlangıçta dersleri yükle
+        self.dersleri_yukle()
+
+    # ------------------ Dersleri Listele ------------------
+    def dersleri_yukle(self):
+        conn = None
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+            # 🔹 Artık hoca_adi ve ders_turu da getiriliyor
+            cur.execute("""
+                SELECT ders_id, ders_kodu, ders_adi, COALESCE(hoca_adi, '-'), COALESCE(ders_turu, 'Zorunlu')
+                FROM ders
+                ORDER BY ders_kodu;
+            """)
+            veriler = cur.fetchall()
+
+            self.ders_listesi.clear()
+            if not veriler:
+                self.ders_listesi.addItem(
+                    "⚠️ Veritabanında hiç ders bulunamadı.")
+                return
+
+            for ders_id, kod, ad, hoca, tur in veriler:
+                # 🧩 Görsel olarak zengin liste öğesi
+                metin = f"{kod} – {ad}\n👨‍🏫 {hoca} | Tür: {tur}"
+                item = QListWidgetItem(metin)
+                item.setData(Qt.UserRole, int(ders_id))
+                self.ders_listesi.addItem(item)
+
+        except Exception as e:
+            QMessageBox.critical(self, "Hata", f"Dersler yüklenemedi:\n{e}")
+        finally:
+            if conn:
+                conn.close()
+
+    # ------------------ Dersi Seçince Öğrencileri Göster ------------------
+    def ders_secildi(self, item):
+        ders_id = item.data(Qt.UserRole)
+        if ders_id is None:
+            self.ogrenci_listesi.clear()
+            self.ogrenci_listesi.addItem("⚠️ Ders ID okunamadı.")
+            return
+
+        conn = None
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            cur.execute("""
+                SELECT o.ogrenci_no, o.ad_soyad
+                FROM ogrenci o
+                JOIN ogrenci_ders od ON o.ogrenci_id = od.ogrenci_id
+                WHERE od.ders_id = %s
+                ORDER BY o.ogrenci_no;
+            """, (ders_id,))
+            ogr = cur.fetchall()
+
+            self.ogrenci_listesi.clear()
+            if not ogr:
+                self.ogrenci_listesi.addItem(
+                    "📭 Bu dersi alan öğrenci bulunamadı.")
+            else:
+                for no, ad in ogr:
+                    self.ogrenci_listesi.addItem(f"{no} – {ad}")
+
+        except Exception as e:
+            QMessageBox.critical(self, "Hata", f"Öğrenciler yüklenemedi:\n{e}")
+        finally:
+            if conn:
+                conn.close()
+
+
+# ------------------ Test Amaçlı ------------------
+if __name__ == "__main__":
+    app = QApplication([])
+    pencere = DersListesiPenceresi()
+    pencere.show()
+    app.exec()
+
+# -*- coding: utf-8 -*-
+# Ders Listesi Yükleme Penceresi — sağlam sürüm
+# (Bilgisayar Müh. için YAZLAB-1 Proje 1)
+#
+# Gerekli paketler:
+#   pip install PySide6 psycopg2-binary pandas openpyxl
+
+import re
+import sys
+import traceback
+import psycopg2
+import pandas as pd
+from psycopg2.extras import execute_batch
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QVBoxLayout, QLabel, QPushButton,
+    QFileDialog, QMessageBox, QTableWidget, QTableWidgetItem,
+    QCheckBox, QHBoxLayout
+)
+from PySide6.QtGui import QFont
+
+SCHEMA = "bilgisayar"
+
+
+def get_db_connection():
+    return psycopg2.connect(
+        dbname="sinav_takvimi",
+        user="postgres",
+        password="1315",
+        host="localhost",
+        port="5432"
+    )
+
+
+def normalize_ders_kodu(s: str) -> str:
+    s = (s or "").strip()
+    return re.sub(r"[^A-Za-z0-9]", "", s).lower()
+
+
+def flexible_column(df: pd.DataFrame, names):
+    for n in names:
+        if n in df.columns:
+            return n
+    return None
+
+
+class DersYuklePenceresi(QWidget):
+    def __init__(self, bolum_id, rol="koordinator"):
+        super().__init__()
+        self.bolum_id = bolum_id
+        self.rol = rol
+        self.df = None
+
+        self.setWindowTitle("📘 Ders Listesi Yükle")
+        self.setGeometry(250, 180, 900, 560)
+
+        root = QVBoxLayout()
+
+        baslik = QLabel("📘 Excel'den Ders Listesi Yükleme")
+        baslik.setFont(QFont("Arial", 16, QFont.Bold))
+        root.addWidget(baslik)
+
+        aciklama = QLabel(
+            "Excel sütunları otomatik tanınır (büyük/küçük harf fark etmez).\n"
+            "Beklenen sütunlar:\n"
+            " • Ders Kodu • Ders Adı • Sınıf • Dönem (isteğe bağlı)\n"
+            " • Hoca Adı • Ders Türü (Zorunlu/Seçmeli)"
+        )
+        aciklama.setWordWrap(True)
+        root.addWidget(aciklama)
+
+        topbar = QHBoxLayout()
+        self.btn_dosya = QPushButton("📂 Excel Dosyası Seç")
+        self.btn_dosya.clicked.connect(self.dosya_sec)
+        topbar.addWidget(self.btn_dosya)
+
+        self.chk_once_sil = QCheckBox(
+            "Bu bölüme ait eski ders kayıtlarını temizle")
+        self.chk_once_sil.setChecked(True)
+        topbar.addWidget(self.chk_once_sil)
+        root.addLayout(topbar)
+
+        self.tablo = QTableWidget()
+        root.addWidget(self.tablo)
+
+        self.btn_kaydet = QPushButton("💾 Veritabanına Kaydet")
+        self.btn_kaydet.clicked.connect(self.veritabani_kaydet)
+        root.addWidget(self.btn_kaydet)
+
+        self.setLayout(root)
+
+    # -------- Excel seçme --------
+    def dosya_sec(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Excel Dosyası Seç", "", "Excel Dosyaları (*.xlsx *.xls)"
+        )
+        if not path:
+            return
+        try:
+            df = pd.read_excel(path)
+        except Exception as e:
+            QMessageBox.critical(self, "Hata", f"Excel okunamadı:\n{e}")
+            return
+
+        df.fillna("", inplace=True)
+        df.columns = [str(c).strip().lower() for c in df.columns]
+
+        col_kod = flexible_column(
+            df, ["ders kodu", "derskodu", "kod", "ders kod", "ders_kodu", "ders-kodu"])
+        col_ad = flexible_column(
+            df, ["ders adı", "ders adi", "ders", "ders ismi", "adi", "isim"])
+        col_sinif = flexible_column(df, ["sınıf", "sinif", "sınıfı"])
+        col_donem = flexible_column(
+            df, ["dönem", "donem", "yarıyıl", "yariyil"])
+        col_hoca = flexible_column(
+            df, ["hoca", "öğretim üyesi", "ogretim uyesi", "öğretmen", "hoca adı", "hoca adi"])
+        col_tur = flexible_column(
+            df, ["ders türü", "tur", "tür", "zorunlu/seçmeli", "zorunluluk", "ders tür"])
+
+        missing = []
+        if not col_kod:
+            missing.append("Ders Kodu")
+        if not col_ad:
+            missing.append("Ders Adı")
+        if not col_sinif:
+            missing.append("Sınıf")
+        if not col_hoca:
+            missing.append("Hoca Adı")
+        if not col_tur:
+            missing.append("Ders Türü")
+        if missing:
+            QMessageBox.warning(
+                self, "Uyarı", f"Excel formatı hatalı!\nEksik başlıklar: {', '.join(missing)}")
+            return
+
+        df_std = pd.DataFrame({
+            "ders_kodu": df[col_kod].astype(str).str.strip(),
+            "ders_adi": df[col_ad].astype(str).str.strip(),
+            "sinif_raw": df[col_sinif].astype(str).str.strip(),
+            "donem_raw": df[col_donem].astype(str).str.strip() if col_donem else "",
+            "hoca_adi": df[col_hoca].astype(str).str.strip(),
+            "ders_turu": df[col_tur].astype(str).str.strip(),
+        })
+
+        df_std = df_std[df_std["ders_kodu"] != ""]
+        df_std.reset_index(drop=True, inplace=True)
+        self.df = df_std
+
+        self.tablo.setRowCount(len(self.df))
+        self.tablo.setColumnCount(len(self.df.columns))
+        self.tablo.setHorizontalHeaderLabels(self.df.columns)
+        for i in range(len(self.df)):
+            for j, col in enumerate(self.df.columns):
+                self.tablo.setItem(
+                    i, j, QTableWidgetItem(str(self.df.iloc[i, j])))
+
+        QMessageBox.information(
+            self, "Tamam", f"Excel yüklendi ({len(self.df)} satır).")
+
+    # -------- Kaydetme --------
+    def veritabani_kaydet(self):
+        if self.df is None or self.df.empty:
+            QMessageBox.warning(
+                self, "Uyarı", "Önce geçerli bir Excel yükleyin!")
+            return
+
+        conn = None
+        try:
+            conn = get_db_connection()
+            conn.autocommit = False
+            cur = conn.cursor()
+
+            # UNIQUE constraint kontrolü
+            cur.execute(f"""
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint c
+                        JOIN pg_class t ON t.oid = c.conrelid
+                        JOIN pg_namespace n ON n.oid = t.relnamespace
+                        WHERE n.nspname = '{SCHEMA}' AND t.relname = 'ders' AND c.conname = 'ders_kodu_unique'
+                    ) THEN
+                        ALTER TABLE {SCHEMA}.ders
+                        ADD CONSTRAINT ders_kodu_unique UNIQUE (ders_kodu);
+                    END IF;
+                END$$;
+            """)
+
+            if self.chk_once_sil.isChecked():
+                cur.execute(
+                    f"DELETE FROM {SCHEMA}.ders WHERE bolum_id = %s;", (self.bolum_id,))
+
+            upsert_sql = f"""
+                INSERT INTO {SCHEMA}.ders (ders_kodu, ders_adi, sinif, donem, bolum_id, hoca_adi, ders_turu)
+                VALUES (%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (ders_kodu) DO UPDATE
+                SET ders_adi = EXCLUDED.ders_adi,
+                    sinif = EXCLUDED.sinif,
+                    donem = EXCLUDED.donem,
+                    bolum_id = EXCLUDED.bolum_id,
+                    hoca_adi = EXCLUDED.hoca_adi,
+                    ders_turu = EXCLUDED.ders_turu;
+            """
+
+            ders_values, hatalar = [], []
+
+            for idx, r in self.df.iterrows():
+                kod = r["ders_kodu"]
+                ders_kodu_norm = normalize_ders_kodu(kod)
+                if not kod:
+                    hatalar.append(f"Satır {idx+2}: Boş ders kodu")
+                    continue
+                sinif_match = re.search(r"\d+", str(r["sinif_raw"]))
+                sinif = int(sinif_match.group()) if sinif_match else None
+                donem_match = re.search(r"\d+", str(r["donem_raw"]))
+                donem = int(donem_match.group()) if donem_match else None
+
+                ders_values.append((
+                    kod.strip(),
+                    r["ders_adi"],
+                    sinif,
+                    donem,
+                    self.bolum_id,
+                    r["hoca_adi"],
+                    r["ders_turu"]
+                ))
+
+            if ders_values:
+                execute_batch(cur, upsert_sql, ders_values, page_size=100)
+
+            conn.commit()
+            if hatalar:
+                shown = "\n".join(hatalar[:10])
+                extra = "" if len(
+                    hatalar) <= 10 else f"\n(+{len(hatalar)-10} benzer hata daha)"
+                QMessageBox.warning(self, "Kısmi Hata",
+                                    f"Bazı satırlar atlandı ({len(hatalar)}):\n{shown}{extra}")
+            else:
+                QMessageBox.information(
+                    self, "Başarılı", "✅ Tüm dersler başarıyla kaydedildi!")
+
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            tb = traceback.format_exc(limit=3)
+            QMessageBox.critical(self, "Hata", f"Hata oluştu:\n{e}\n\n{tb}")
+        finally:
+            if conn:
+                conn.close()
+
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    w = DersYuklePenceresi(bolum_id=1)
+    w.show()
+    sys.exit(app.exec())
+
+# -*- coding: utf-8 -*-
+# Derslik Yönetim Ekranı — sinyal entegre + sağlam sürüm
+# PySide6 + psycopg2
+
+import sys
+import psycopg2
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QVBoxLayout, QLabel, QPushButton, QLineEdit,
+    QHBoxLayout, QFormLayout, QComboBox, QSpinBox, QTableWidget, QTableWidgetItem,
+    QMessageBox, QDialog, QGraphicsScene, QGraphicsView
+)
+from PySide6.QtGui import QFont, QColor, QBrush, QPen, QPainter
+from PySide6.QtCore import Qt, Signal
+
+
+# -------------------------- VERİTABANI -----------------------------
+
+
+def get_db_connection():
+    return psycopg2.connect(
+        dbname="sinav_takvimi",
+        user="postgres",
+        password="1315",
+        host="localhost",
+        port="5432"
+    )
+
+
+SCHEMA = "bilgisayar"
+
+
+def get_bolum_adi(conn, bolum_id: int) -> str:
+    """Bölüm adını döndürür."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT bolum_adi FROM {SCHEMA}.bolum WHERE bolum_id=%s;", (bolum_id,))
+            row = cur.fetchone()
+            return row[0] if row else f"#{bolum_id}"
+    except Exception:
+        return f"#{bolum_id}"
+
+# -------------------------- ANA PENCERE -----------------------------
+
+
+class DerslikPenceresi(QWidget):
+    derslik_eklendi = Signal()
+
+    def __init__(self, bolum_id: int, rol="koordinator"):
+        super().__init__()
+        self.bolum_id = bolum_id
+        self.scene = QGraphicsScene(self)
+        self.rol = rol
+
+        # (sira, sutun, seat_idx) -> (x,y,w,h)
+        self.seat_map = {}
+        self.koltuk_per_desk = 2           # 2 ya da 3; çizimde güncellenir
+        self.layout = {
+            "masa_w": 45,
+            "masa_h": 25,
+            "spacing_y": 10,
+            "koridor_x": 25,
+            "bas_y": 240,
+            "pencere_genisligi": 900
+        }
+
+        self.setWindowTitle("🏫 Derslik Yönetimi")
+        self.setGeometry(250, 200, 1100, 700)
+
+        root = QVBoxLayout()
+        title = QLabel("🏫 Derslik Girişi ve Görselleştirme")
+        title.setFont(QFont("Arial", 18, QFont.Bold))
+        root.addWidget(title)
+
+        # Bölüm adını al
+        try:
+            conn = get_db_connection()
+            conn.autocommit = True
+            bolum_adi = get_bolum_adi(conn, self.bolum_id)
+            conn.close()
+        except Exception:
+            bolum_adi = f"#{self.bolum_id}"
+
+        bolum_lbl = QLabel(f"📚 Bölüm: {bolum_adi} (ID={self.bolum_id})")
+        bolum_lbl.setStyleSheet("color:#2c3e50; margin-bottom:6px;")
+        bolum_lbl.setFont(QFont("Arial", 11))
+        root.addWidget(bolum_lbl)
+
+        # ---------- Form ----------
+        form = QFormLayout()
+        self.txt_derslik_kodu = QLineEdit()
+        self.txt_derslik_kodu.setPlaceholderText("Örn: B201, D-3, LAB-A")
+
+        self.txt_derslik_adi = QLineEdit()
+        self.txt_derslik_adi.setPlaceholderText("Örn: B Blok 201 No'lu Sınıf")
+
+        self.spn_kapasite = QSpinBox()
+        self.spn_kapasite.setRange(1, 5000)
+
+        self.spn_sira = QSpinBox()
+        self.spn_sira.setRange(1, 100)
+
+        self.spn_sutun = QSpinBox()
+        self.spn_sutun.setRange(1, 100)
+
+        self.cmb_oturma = QComboBox()
+        self.cmb_oturma.addItems(["2'li", "3'lü"])
+
+        form.addRow("🆔 Derslik Kodu:", self.txt_derslik_kodu)
+        form.addRow("🏷️ Derslik Adı:", self.txt_derslik_adi)
+        form.addRow("👥 Kapasite:", self.spn_kapasite)
+        form.addRow("↕️ Boyuna Sıra (Satır):", self.spn_sira)
+        form.addRow("↔️ Enine Sıra (Sütun):", self.spn_sutun)
+        form.addRow("🪑 Sıra Yapısı:", self.cmb_oturma)
+        root.addLayout(form)
+
+        def _recalc_capacity():
+            per = 3 if self.cmb_oturma.currentText().startswith("3") else 2
+            cap = self.spn_sira.value() * self.spn_sutun.value() * per
+            self.spn_kapasite.setValue(max(1, cap))
+
+        self.spn_sira.valueChanged.connect(_recalc_capacity)
+        self.spn_sutun.valueChanged.connect(_recalc_capacity)
+        self.cmb_oturma.currentIndexChanged.connect(_recalc_capacity)
+
+        # ---------- Butonlar ----------
+        btnbar = QHBoxLayout()
+        self.btn_ekle = QPushButton("➕ Ekle / Güncelle")
+        self.btn_ekle.clicked.connect(self.derslik_ekle_guncelle)
+        self.btn_sil = QPushButton("🗑️ Sil")
+        self.btn_sil.clicked.connect(self.derslik_sil)
+        self.btn_listele = QPushButton("📋 Listele")
+        self.btn_listele.clicked.connect(self.derslikleri_getir)
+        self.btn_ara = QPushButton("🔍 Ara (ID ile)")
+        self.btn_ara.clicked.connect(self.derslik_ara)
+
+        self.txt_ara = QLineEdit()
+        self.txt_ara.setPlaceholderText("Derslik ID gir...")
+
+        btnbar.addWidget(self.btn_ekle)
+        btnbar.addWidget(self.btn_sil)
+        btnbar.addWidget(self.btn_listele)
+        btnbar.addWidget(self.txt_ara)
+        btnbar.addWidget(self.btn_ara)
+        root.addLayout(btnbar)
+
+        # ---------- Tablo ----------
+        self.table = QTableWidget()
+        root.addWidget(self.table)
+
+        # tabloya çift tıklama
+        self.table.itemDoubleClicked.connect(self._show_oturma_duzeni)
+
+        self.setLayout(root)
+        self.derslikleri_getir()
+        # 🌙 Ortak stil yükle
+        with open("style.qss", "r") as f:
+            self.setStyleSheet(f.read())
+
+    # ------------------------------------------------------------------
+
+    def _show_oturma_duzeni(self):
+        """Tabloda seçili dersliğin düzenini yeni pencerede göster."""
+        r = self.table.currentRow()
+        if r < 0:
+            return
+        derslik_id = int(self.table.item(r, 0).text())
+        self.oturma_duzeni_ciz(derslik_id)
+
+    # ------------------------------------------------------------------
+    def _fill_form_from_row(self):
+        """Satıra çift tıklayınca formu doldur."""
+        r = self.table.currentRow()
+        if r < 0:
+            return
+        self.txt_ara.setText(self.table.item(r, 0).text())
+        self.txt_derslik_kodu.setText(self.table.item(r, 1).text())
+        self.txt_derslik_adi.setText(self.table.item(r, 2).text())
+        self.spn_kapasite.setValue(int(self.table.item(r, 3).text()))
+        self.spn_sira.setValue(int(self.table.item(r, 4).text()))
+        self.spn_sutun.setValue(int(self.table.item(r, 5).text()))
+        self.cmb_oturma.setCurrentText(self.table.item(r, 6).text())
+
+        derslik_id = int(self.table.item(r, 0).text())
+        self.oturma_duzeni_ciz(derslik_id)
+
+    # ------------------------------------------------------------------
+    def derslikleri_getir(self):
+        """Tüm derslikleri listele."""
+        try:
+            conn = get_db_connection()
+            with conn.cursor() as cur:
+                cur.execute(f"""
+                    SELECT derslik_id, COALESCE(derslik_kodu,''), derslik_adi,
+                           kapasite, sira_sayisi, sutun_sayisi, oturma_tipi
+                    FROM {SCHEMA}.derslik
+                    WHERE bolum_id = %s
+                    ORDER BY derslik_id ASC;
+                """, (self.bolum_id,))
+                rows = cur.fetchall()
+            conn.close()
+
+            self.table.setRowCount(len(rows))
+            self.table.setColumnCount(7)
+            self.table.setHorizontalHeaderLabels(
+                ["ID", "Derslik Kodu", "Derslik Adı",
+                    "Kapasite", "Satır", "Sütun", "Sıra Yapısı"]
+            )
+            for i, row in enumerate(rows):
+                for j, val in enumerate(row):
+                    self.table.setItem(i, j, QTableWidgetItem(str(val)))
+
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Derslikler getirilemedi:\n{e}")
+
+    # ------------------------------------------------------------------
+    def derslik_ekle_guncelle(self):
+        """Yeni derslik ekle veya güncelle."""
+        kod = self.txt_derslik_kodu.text().strip()
+        adi = self.txt_derslik_adi.text().strip()
+        kapasite = self.spn_kapasite.value()
+        sira = self.spn_sira.value()
+        sutun = self.spn_sutun.value()
+        oturma = self.cmb_oturma.currentText()
+
+        if not adi or not kod:
+            QMessageBox.warning(self, "Eksik Bilgi",
+                                "Derslik kodu ve adı boş olamaz!")
+            return
+
+        try:
+            conn = get_db_connection()
+            conn.autocommit = False
+
+            with conn.cursor() as cur:
+                cur.execute(f"""
+                    INSERT INTO {SCHEMA}.derslik
+                        (bolum_id, derslik_kodu, derslik_adi, kapasite,
+                         sira_sayisi, sutun_sayisi, oturma_tipi)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (bolum_id, derslik_kodu) DO UPDATE
+                    SET derslik_adi = EXCLUDED.derslik_adi,
+                        kapasite = EXCLUDED.kapasite,
+                        sira_sayisi = EXCLUDED.sira_sayisi,
+                        sutun_sayisi = EXCLUDED.sutun_sayisi,
+                        oturma_tipi = EXCLUDED.oturma_tipi;
+                """, (self.bolum_id, kod, adi, kapasite, sira, sutun, oturma))
+
+            conn.commit()
+            conn.close()
+            QMessageBox.information(
+                self, "Başarılı", "✅ Derslik eklendi veya güncellendi.")
+            self.derslikleri_getir()
+            self.derslik_eklendi.emit()
+
+        except Exception as e:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            QMessageBox.critical(
+                self, "Hata", f"Derslik eklenemedi/güncellenemedi:\n{e}")
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    def derslik_sil(self):
+        """Seçili veya ID girilen dersliği sil."""
+        id_text = self.txt_ara.text().strip()
+        if not id_text and self.table.currentRow() == -1:
+            QMessageBox.warning(
+                self, "Uyarı", "Silmek için ID gir veya tabloda satır seç.")
+            return
+
+        derslik_id = id_text if id_text else self.table.item(
+            self.table.currentRow(), 0).text()
+        try:
+            conn = get_db_connection()
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"DELETE FROM {SCHEMA}.derslik WHERE derslik_id = %s;", (derslik_id,))
+            conn.commit()
+            conn.close()
+            QMessageBox.information(
+                self, "Silindi", f"🗑️ Derslik ID={derslik_id} silindi.")
+            self.derslikleri_getir()
+        except Exception as e:
+            QMessageBox.critical(self, "Hata", f"Derslik silinemedi:\n{e}")
+
+    # ------------------------------------------------------------------
+            # ------------------------------------------------------------------
+    def derslik_ara(self):
+        """ID'ye göre ara ve oturma düzenini çiz + pencereyi aç."""
+        derslik_id_text = self.txt_ara.text().strip()
+        if not derslik_id_text:
+            QMessageBox.warning(self, "Uyarı", "Lütfen derslik ID girin.")
+            return
+
+        try:
+            derslik_id = int(derslik_id_text)
+        except ValueError:
+            QMessageBox.warning(self, "Uyarı", "Geçerli bir sayı girin.")
+            return
+
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute(f"""
+                SELECT derslik_kodu, derslik_adi, kapasite, sira_sayisi, sutun_sayisi, oturma_tipi
+                FROM {SCHEMA}.derslik
+                WHERE derslik_id = %s;
+            """, (derslik_id,))
+            row = cur.fetchone()
+            conn.close()
+
+            if not row:
+                QMessageBox.information(
+                    self, "Sonuç", f"Derslik ID={derslik_id} bulunamadı.")
+                return
+
+            kod, adi, kapasite, sira, sutun, oturma_tipi = row
+            # Bilgileri ekrana yaz (etiket, log, vs.)
+            print(f"Derslik bulundu: {kod} ({adi}), kapasite={kapasite}")
+
+            # 🎯 Oturma düzenini göster
+            self.sinif_duzeni_goster(derslik_id)
+
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Derslik aranırken hata oluştu:\n{e}")
+
+    # ------------------------------------------------------------------
+    def sinif_duzeni_goster(self, derslik_id: int):
+        """Seçilen dersliğin oturma düzenini gerçek pencere içinde gösterir."""
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QGraphicsView
+        from PySide6.QtGui import QPainter
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle(f"🪑 Derslik Oturma Düzeni — ID: {derslik_id}")
+        dialog.resize(1000, 700)
+        vbox = QVBoxLayout(dialog)
+
+        from PySide6.QtWidgets import QGraphicsScene
+        scene = QGraphicsScene()
+
+        # Mevcut çizim fonksiyonunu kullan
+        self.oturma_duzeni_ciz(derslik_id, scene)
+
+        view = QGraphicsView(scene)
+        view.setRenderHint(QPainter.Antialiasing, True)
+        view.setStyleSheet("background-color: #f4f4f4; border: none;")
+        vbox.addWidget(view)
+
+        dialog.exec()
+
+    def oturma_duzeni_ciz(self, derslik_id: int, scene=None):
+        """Veritabanından derslik düzenini alır ve verilen sahneye çizer (doğru eksen, dinamik ölçekli, ortalanmış)."""
+        print(f"[DEBUG] oturma_duzeni_ciz çağrıldı -> derslik_id={derslik_id}")
+
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute(f"""
+                SELECT derslik_kodu, derslik_adi, sira_sayisi, sutun_sayisi, oturma_tipi, kapasite
+                FROM {SCHEMA}.derslik
+                WHERE derslik_id = %s;
+            """, (derslik_id,))
+            row = cur.fetchone()
+            conn.close()
+
+            if not row:
+                print(f"[!] Derslik ID={derslik_id} bulunamadı.")
+                return
+            kod, adi, sira, sutun, oturma_tipi, kapasite = row
+
+        except Exception as e:
+            print(f"[DB Hata] {e}")
+            return
+
+        # Eğer sahne dışarıdan verilmemişse kendi sahnesini oluştur
+        if scene is None:
+            scene = QGraphicsScene()
+        scene.clear()
+        self.scene = scene
+
+        # ---- Dinamik ölçekleme ----
+        from PySide6.QtWidgets import QApplication
+        ekran = QApplication.primaryScreen().geometry()
+        ekran_genislik = ekran.width()
+        ekran_yukseklik = ekran.height()
+
+        base_w, base_h = 1920, 1080
+        scale_x = ekran_genislik / base_w
+        scale_y = ekran_yukseklik / base_h
+        scale = ((scale_x + scale_y) / 2) * 1.25  # %25 ek büyütme
+
+        # ---- Düzen parametreleri ----
+        tip = str(oturma_tipi).lower().replace("'", "").replace(" ", "")
+        if "3" in tip:
+            self.koltuk_per_desk = 3
+            aktif_koltuklar = [0, 2]  # orta boş
+        else:
+            self.koltuk_per_desk = 2
+            aktif_koltuklar = [0]     # sağ boş
+
+        masa_rengi = QColor(200, 255, 200)
+        pen, brush = QPen(Qt.black), QBrush(masa_rengi)
+
+        masa_w = int(45 * scale)
+        masa_h = int(25 * scale)
+        spacing_y = int(15 * scale)
+        koridor_x = int(60 * scale)
+        bas_y = int(150 * scale)
+        penc_gen = ekran_genislik * 0.9  # ekranın %90'ını kullan
+
+        # 🔄 Eksen düzeltmesi
+        temp = sira
+        sira = sutun
+        sutun = temp
+
+        toplam_genislik = sutun * (masa_w * self.koltuk_per_desk + koridor_x)
+
+        # 🔹 Eğer toplam genişlik ekranın %90’ından fazlaysa ölçeği küçült
+        max_gen = ekran_genislik * 0.9
+        if toplam_genislik > max_gen:
+            oran = max_gen / toplam_genislik
+            masa_w = int(masa_w * oran)
+            masa_h = int(masa_h * oran)
+            koridor_x = int(koridor_x * oran)
+            spacing_y = int(spacing_y * oran)
+            toplam_genislik = sutun * \
+                (masa_w * self.koltuk_per_desk + koridor_x)
+
+        offset_x = max((penc_gen - toplam_genislik) / 2, 20)
+        offset_y = (ekran_yukseklik - (sira * (masa_h + spacing_y))) / 3
+
+        self.seat_map = {}
+
+        # ---- Masalar ve koltuklar ----
+        for i in range(sira):
+            for j in range(sutun):
+                x = offset_x + j * (masa_w * self.koltuk_per_desk + koridor_x)
+                y = offset_y + i * (masa_h + spacing_y)
+                scene.addRect(x, y, masa_w * self.koltuk_per_desk,
+                              masa_h, pen, brush)
+
+                for seat_idx in range(self.koltuk_per_desk):
+                    seat_x = x + seat_idx * masa_w
+                    rx, ry, rw, rh = seat_x + 5, y + 5, masa_w - 10, masa_h - 10
+
+                    # 🔹 3'lü sıralarda orta koltuk boş
+                    if self.koltuk_per_desk == 3 and seat_idx == 1:
+                        continue
+
+                    # 🔹 2'li sıralarda sağ koltuk boş
+                    if self.koltuk_per_desk == 2 and seat_idx == 1:
+                        continue
+
+                    scene.addRect(rx, ry, rw, rh, QPen(Qt.gray))
+                    self.seat_map[(j + 1, i + 1, seat_idx)] = (rx, ry, rw, rh)
+
+        # ---- Tahta ekle ----
+        tahta_w, tahta_h = int(600 * scale), int(40 * scale)
+        tahta_x = (penc_gen - tahta_w) / 2
+        tahta_y = max(offset_y - (100 * scale), 50)
+        scene.addRect(tahta_x, tahta_y, tahta_w, tahta_h,
+                      QPen(Qt.black), QBrush(Qt.white))
+        text_font = QFont("Arial", int(14 * scale), QFont.Bold)
+        text = scene.addText("Sınıf Tahtası", text_font)
+        text.setDefaultTextColor(Qt.black)
+        text.setPos(tahta_x + tahta_w / 2 -
+                    (90 * scale), tahta_y + (8 * scale))
+
+        scene.setSceneRect(0, 0, penc_gen + 100, offset_y +
+                           (sira * (masa_h + spacing_y)) + 200)
+        print(f"[OK] {adi} oturma düzeni çizildi (doğru eksen).")
+
+        return scene
+
+    def get_scene(self):
+        """Oluşturduğumuz QGraphicsScene'i dışarıya erişilebilir yapmak"""
+        print(f"scene: {self.scene}")
+        return self.scene
+
+    def get_seat_map(self):
+        # dışarıya kopya verelim; yanlışlıkla bozulmasın
+        return dict(self.seat_map)
+
+    def get_koltuk_sayisi(self):
+        return int(self.koltuk_per_desk)
+
+
+# -------------------------------------------------------------------
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    w = DerslikPenceresi(bolum_id=1)
+    w.show()
+    sys.exit(app.exec())
+
+# -*- coding: utf-8 -*-
+import sys
+import psycopg2
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QLabel, QPushButton,
+    QLineEdit, QMessageBox, QVBoxLayout
+)
+
+from PySide6.QtGui import QFont
+
+# Diğer ekranları içe aktar
+from admin_paneli import AdminPanel
+from bolum_penceresi import BolumPenceresi
+
+
+# --------------------- VERİTABANI BAĞLANTISI ---------------------
+def get_db_connection():
+    """PostgreSQL bağlantısını döndürür."""
+    try:
+        return psycopg2.connect(
+            dbname="sinav_takvimi",
+            user="postgres",
+            password="1315",  # kendi şifren
+            host="localhost",
+            port="5432"
+        )
+    except Exception as e:
+        print(" Veritabanı bağlantı hatası:", e)
+        return None
+
+
+# --------------------- GİRİŞ EKRANI ---------------------
+class GirisEkrani(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("🎓 Dinamik Sınav Takvimi - Giriş")
+        self.setGeometry(500, 300, 400, 250)
+
+        layout = QVBoxLayout()
+
+        baslik = QLabel("Sınav Takvimi Giriş Ekranı")
+        baslik.setFont(QFont("Arial", 14, QFont.Bold))
+        baslik.setObjectName("titleLabel")
+
+        layout.addWidget(baslik)
+
+        self.email_input = QLineEdit()
+        self.email_input.setPlaceholderText("E-posta")
+        layout.addWidget(self.email_input)
+
+        self.sifre_input = QLineEdit()
+        self.sifre_input.setPlaceholderText("Şifre")
+        self.sifre_input.setEchoMode(QLineEdit.Password)
+        layout.addWidget(self.sifre_input)
+
+        giris_btn = QPushButton("Giriş Yap")
+        giris_btn.clicked.connect(self.giris_yap)
+        layout.addWidget(giris_btn)
+
+        self.setLayout(layout)
+
+    # ------------------------------------------------------------
+
+    def giris_yap(self):
+        conn = get_db_connection()
+        if not conn:
+            QMessageBox.critical(self, "Hata", "Veritabanına bağlanılamadı!")
+            return
+
+        email, sifre = self.email_input.text(), self.sifre_input.text()
+        cur = conn.cursor()
+        cur.execute("SET search_path TO bilgisayar;")
+
+        # 🔹 Rol ve bolum_id birlikte çekiyoruz
+        cur.execute("""
+            SELECT rol, bolum_id 
+            FROM kullanici 
+            WHERE email=%s AND sifre_hash=%s;
+        """, (email, sifre))
+
+        sonuc = cur.fetchone()
+        conn.close()
+
+        if not sonuc:
+            QMessageBox.warning(self, "Hata", "E-posta veya şifre hatalı!")
+            return
+
+        rol, bolum_id = sonuc[0], sonuc[1]
+
+        QMessageBox.information(
+            self, "Başarılı", f"Giriş başarılı! Rol: {rol}")
+
+        # 🔸 Rol kontrolü
+        if rol == "admin":
+            from admin_paneli import AdminPanel
+            self.panel = AdminPanel()
+            self.panel.show()
+            self.close()
+
+        elif rol == "koordinator":
+            from bolum_penceresi import BolumPenceresi
+            self.panel = BolumPenceresi(bolum_id, rol="koordinator")
+            self.panel.show()
+            self.close()
+
+        else:
+            QMessageBox.warning(self, "Uyarı", f"Bilinmeyen rol: {rol}")
+
+
+# --------------------- UYGULAMA BAŞLAT ---------------------
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    with open("style.qss", "r", encoding="utf-8") as f:
+        app.setStyleSheet(f.read())
+    pencere = GirisEkrani()
+    pencere.show()
+    sys.exit(app.exec())
+
+# -*- coding: utf-8 -*-
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QLabel, QHBoxLayout, QPushButton,
+    QTableWidget, QTableWidgetItem, QDateEdit, QCheckBox, QComboBox,
+    QSpinBox, QGroupBox, QMessageBox, QHeaderView, QLineEdit
+)
+from PySide6.QtCore import QDate, Qt
+from PySide6.QtGui import QFont
+import psycopg2
+
+
+def get_db_connection():
+    return psycopg2.connect(
+        dbname="sinav_takvimi",
+        user="postgres",
+        password="1315",
+        host="localhost",
+        port="5432"
+    )
+
+
+class KisitlarPenceresi(QWidget):
+    def __init__(self, bolum_id, rol="koordinator"):
+        super().__init__()
+        self.bolum_id = bolum_id
+        self.rol = rol
+        self.setWindowTitle("⚙️ Kısıtlar ve Ayarlar")
+        self.setGeometry(250, 250, 900, 650)
+
+        ana = QVBoxLayout()
+        baslik = QLabel("⚙️ Sınav Programı Kısıtları")
+        baslik.setFont(QFont("Arial", 14, QFont.Bold))
+        ana.addWidget(baslik)
+
+        # --- 1️⃣ Ders Seçimi ---
+        grp_ders = QGroupBox(
+            "1️⃣ Ders Seçimi (Programa dahil olmaması istenen dersleri işaretleyin)")
+        v1 = QVBoxLayout()
+
+        btn_layout = QHBoxLayout()
+        self.btn_tumunu_sec = QPushButton("Tümünü Seç")
+        self.btn_tumunu_kaldir = QPushButton("Tümünü Kaldır")
+        btn_layout.addWidget(self.btn_tumunu_sec)
+        btn_layout.addWidget(self.btn_tumunu_kaldir)
+        v1.addLayout(btn_layout)
+
+        self.table_dersler = QTableWidget()
+        self.table_dersler.setColumnCount(2)
+        self.table_dersler.setHorizontalHeaderLabels(["Çıkar", "Ders Adı"])
+        self.table_dersler.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        v1.addWidget(self.table_dersler)
+        grp_ders.setLayout(v1)
+        ana.addWidget(grp_ders)
+
+        self._dersleri_yukle()
+        self.btn_tumunu_sec.clicked.connect(self.tumunu_sec)
+        self.btn_tumunu_kaldir.clicked.connect(self.tumunu_kaldir)
+
+        # --- 2️⃣ Günler ve Tarih Aralığı ---
+        grp_tarih = QGroupBox("2️⃣ Sınav Tarihleri ve Günleri")
+        v2 = QVBoxLayout()
+
+        h_tarih = QHBoxLayout()
+        self.date_basla = QDateEdit(QDate.currentDate())
+        self.date_bit = QDateEdit(QDate.currentDate().addDays(7))
+        for d in [self.date_basla, self.date_bit]:
+            d.setCalendarPopup(True)
+        h_tarih.addWidget(QLabel("Başlangıç:"))
+        h_tarih.addWidget(self.date_basla)
+        h_tarih.addWidget(QLabel("Bitiş:"))
+        h_tarih.addWidget(self.date_bit)
+        v2.addLayout(h_tarih)
+
+        v2.addWidget(QLabel("❌ Sınav yapılmayacak günleri işaretleyin:"))
+        gun_adlari = ["Pazartesi", "Salı", "Çarşamba",
+                      "Perşembe", "Cuma", "Cumartesi", "Pazar"]
+        self.gun_checkboxlar = []
+        h_gunler = QHBoxLayout()
+        for gun in gun_adlari:
+            chk = QCheckBox(gun)
+            chk.setChecked(gun in ["Cumartesi", "Pazar"])
+            self.gun_checkboxlar.append(chk)
+            h_gunler.addWidget(chk)
+        v2.addLayout(h_gunler)
+        grp_tarih.setLayout(v2)
+        ana.addWidget(grp_tarih)
+
+        # --- 3️⃣ Sınav Türü ---
+        grp_tur = QGroupBox(
+            "3️⃣ Sınav Türü (Bu takvim hangi sınav türüne ait?)")
+        v3 = QHBoxLayout()
+        self.cmb_tur = QComboBox()
+        self.cmb_tur.addItems(["Vize", "Final", "Bütünleme"])
+        self.cmb_tur.setCurrentText("Vize")  # varsayılan
+        v3.addWidget(QLabel("Tür:"))
+        v3.addWidget(self.cmb_tur)
+        grp_tur.setLayout(v3)
+        ana.addWidget(grp_tur)
+
+        # --- 4️⃣ Varsayılan Süre ---
+        grp_sure = QGroupBox("4️⃣ Varsayılan Süre")
+        v4 = QHBoxLayout()
+        self.spn_sure = QSpinBox()
+        self.spn_sure.setRange(30, 180)
+        self.spn_sure.setValue(75)
+        v4.addWidget(QLabel("Varsayılan süre (dk):"))
+        v4.addWidget(self.spn_sure)
+        grp_sure.setLayout(v4)
+        ana.addWidget(grp_sure)
+
+        # --- 5️⃣ Bekleme Süresi ---
+        grp_bekleme = QGroupBox("5️⃣ Bekleme Süresi")
+        v5 = QHBoxLayout()
+        self.spn_bekleme = QSpinBox()
+        self.spn_bekleme.setRange(0, 60)
+        self.spn_bekleme.setValue(15)
+        v5.addWidget(QLabel("Sınavlar arası bekleme süresi (dk):"))
+        v5.addWidget(self.spn_bekleme)
+        grp_bekleme.setLayout(v5)
+        ana.addWidget(grp_bekleme)
+
+        # --- 6️⃣ Ders Bazlı Süre Ayarları ---
+        grp_ders_sure = QGroupBox("6️⃣ Ders Bazlı Süre Ayarları")
+        v6 = QVBoxLayout()
+
+        # 🔍 Arama kutusu
+        self.arama_input = QLineEdit()
+        self.arama_input.setPlaceholderText(
+            "Ders adını yazın (örnek: Veri Yapıları)...")
+        v6.addWidget(self.arama_input)
+
+        # 🎯 Sonuç göstergesi
+        self.lbl_sonuc = QLabel("Bir ders adı yazın.")
+        self.lbl_sonuc.setStyleSheet("font-style: italic; color: gray;")
+        v6.addWidget(self.lbl_sonuc)
+
+        # 🕒 Süre seçici (başta pasif)
+        self.spin_sure = QSpinBox()
+        self.spin_sure.setRange(30, 300)
+        self.spin_sure.setEnabled(False)
+        v6.addWidget(self.spin_sure)
+
+        # 💾 Güncelle butonu (başta pasif)
+        self.btn_sure_guncelle = QPushButton("Süreyi Güncelle")
+        self.btn_sure_guncelle.setEnabled(False)
+        v6.addWidget(self.btn_sure_guncelle)
+
+        # 🔗 Layout’u tamamla
+        grp_ders_sure.setLayout(v6)
+        ana.addWidget(grp_ders_sure)
+
+        # --- 🔗 Sinyalleri bağla ---
+        self.arama_input.textChanged.connect(self.ders_ara)
+        self.btn_sure_guncelle.clicked.connect(self.sure_guncelle_buton)
+
+        # --- 💾 Kaydet ve 📅 Program Butonları ---
+        h_butonlar = QHBoxLayout()
+        self.btn_kaydet = QPushButton("💾 Kısıtları Kaydet")
+        self.btn_kaydet.clicked.connect(self.kisitlari_kaydet)
+        self.btn_program = QPushButton("📅 Sınav Programını Oluştur")
+        self.btn_program.clicked.connect(self.program_olustur)
+        h_butonlar.addWidget(self.btn_kaydet)
+        h_butonlar.addWidget(self.btn_program)
+        ana.addLayout(h_butonlar)
+
+        self.setLayout(ana)
+        # 🌙 Ortak stil yükle
+        with open("style.qss", "r") as f:
+            self.setStyleSheet(f.read())
+
+    # ------------------ Dersleri DB'den çek ------------------
+
+    def _dersleri_yukle(self):
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+            cur.execute(
+                "SELECT ders_id, ders_adi FROM ders WHERE bolum_id=%s ORDER BY ders_adi;", (self.bolum_id,))
+            rows = cur.fetchall()
+            conn.close()
+
+            self.table_dersler.setRowCount(len(rows))
+            for i, (did, ad) in enumerate(rows):
+                chk = QCheckBox()
+                chk.setChecked(False)
+                self.table_dersler.setCellWidget(i, 0, chk)
+                self.table_dersler.setItem(i, 1, QTableWidgetItem(ad))
+        except Exception as e:
+            QMessageBox.critical(self, "Hata", f"Ders listesi alınamadı:\n{e}")
+
+    # ------------------ Toplu seçim ------------------
+    def tumunu_sec(self):
+        for i in range(self.table_dersler.rowCount()):
+            cb = self.table_dersler.cellWidget(i, 0)
+            if cb:
+                cb.setChecked(True)
+
+    def tumunu_kaldir(self):
+        for i in range(self.table_dersler.rowCount()):
+            cb = self.table_dersler.cellWidget(i, 0)
+            if cb:
+                cb.setChecked(False)
+
+    # ------------------ 💾 Kısıtları Kaydet ------------------
+    def kisitlari_kaydet(self):
+        # Dersleri kontrol et, eğer hiç ders seçilmediyse uyarı ver
+        ders_listesi = [self.table_dersler.item(i, 1).text()
+                        for i in range(self.table_dersler.rowCount())
+                        if not self.table_dersler.cellWidget(i, 0).isChecked()]
+
+        if not ders_listesi:
+            QMessageBox.warning(
+                self, "Uyarı", "Hiçbir ders seçilmedi! En az bir ders dahil edilmelidir.")
+            return
+
+        self.kisit_verileri = {
+            "dersler": ders_listesi,
+            "baslangic": self.date_basla.date().toString("yyyy-MM-dd"),
+            "bitis": self.date_bit.date().toString("yyyy-MM-dd"),
+            "kapali_gunler": [chk.text() for chk in self.gun_checkboxlar if chk.isChecked()],
+            "sinav_turu": self.cmb_tur.currentText(),
+            "sure": self.spn_sure.value(),
+            "bekleme": self.spn_bekleme.value()
+        }
+
+        QMessageBox.information(
+            self, "Kaydedildi",
+            f"Kısıtlar başarıyla kaydedildi.\n\n"
+            f"📘 Tür: {self.kisit_verileri['sinav_turu']}\n"
+            f"🕓 Süre: {self.kisit_verileri['sure']} dk\n"
+            f"⏳ Bekleme: {self.kisit_verileri['bekleme']} dk\n"
+            f"📅 Tarih: {self.kisit_verileri['baslangic']} -> {self.kisit_verileri['bitis']}"
+        )
+
+    # ------------------ 📅 Program Oluştur ------------------
+    def program_olustur(self):
+        try:
+            from sinav_planlama_penceresi import SinavPlanlamaPenceresi
+            if not hasattr(self, "kisit_verileri"):
+                QMessageBox.warning(
+                    self, "Uyarı", "Önce kısıtları kaydetmelisiniz!")
+                return
+            self.planlama = SinavPlanlamaPenceresi(self.kisit_verileri)
+            self.planlama.show()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"Sınav planı başlatılamadı:\n{e}")
+
+    def ders_ara(self, metin):
+        """Ders adıyla arama yapar ve sonucu gösterir."""
+        metin = metin.strip().lower()
+        if not metin:
+            self.lbl_sonuc.setText("Bir ders adı yazın.")
+            self.spin_sure.setEnabled(False)
+            self.btn_sure_guncelle.setEnabled(False)
+            return
+
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+            cur.execute("""
+                SELECT d.ders_id, d.ders_adi, COALESCE(s.sure, 75)
+                FROM ders d
+                LEFT JOIN sinav s ON d.ders_id = s.ders_id
+                WHERE LOWER(d.ders_adi) LIKE %s
+                LIMIT 1;
+            """, (f"%{metin}%",))
+            row = cur.fetchone()
+            conn.close()
+
+            if row:
+                self.secili_ders_id = row[0]
+                self.lbl_sonuc.setText(f"{row[1]} (şu anki süre: {row[2]} dk)")
+                self.spin_sure.setValue(row[2])
+                self.spin_sure.setEnabled(True)
+                self.btn_sure_guncelle.setEnabled(True)
+            else:
+                self.lbl_sonuc.setText("❌ Ders bulunamadı.")
+                self.spin_sure.setEnabled(False)
+                self.btn_sure_guncelle.setEnabled(False)
+
+        except Exception as e:
+            print("[HATA][ders_ara]:", e)
+            self.lbl_sonuc.setText(f"Hata: {e}")
+            self.spin_sure.setEnabled(False)
+            self.btn_sure_guncelle.setEnabled(False)
+
+    def sure_guncelle_buton(self):
+        """Süreyi günceller — varsa tüm kayıtları değiştirir, yoksa yeni ekler."""
+        try:
+            if not hasattr(self, "secili_ders_id"):
+                QMessageBox.warning(self, "Uyarı", "Önce bir ders seçin.")
+                return
+
+            yeni_sure = self.spin_sure.value()
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            # 1️⃣ Güncelle
+            cur.execute("""
+                UPDATE sinav
+                SET sure = %s
+                WHERE ders_id = %s;
+            """, (yeni_sure, self.secili_ders_id))
+            updated = cur.rowcount
+
+            # 2️⃣ Eğer hiç satır yoksa ekle
+            if updated == 0:
+                cur.execute("""
+                    INSERT INTO sinav (ders_id, tarih, saat, sure)
+                    VALUES (%s, CURRENT_DATE, '10:00', %s);
+                """, (self.secili_ders_id, yeni_sure))
+                print(
+                    f"[INFO] Yeni sınav eklendi (ders_id={self.secili_ders_id})")
+
+            conn.commit()
+            conn.close()
+
+            QMessageBox.information(
+                self,
+                "Başarılı",
+                f"Dersin süresi {yeni_sure} dk olarak güncellendi ({updated} kayıt etkilendi)."
+            )
+
+        except Exception as e:
+            QMessageBox.warning(self, "Hata", str(e))
+
+# -*- coding: utf-8 -*-
+import psycopg2
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLineEdit,
+    QPushButton, QLabel, QListWidget, QMessageBox
+)
+from PySide6.QtGui import QFont
+
+
+# ------------------ 🔌 Veritabanı Bağlantısı ------------------
+def get_db_connection():
+    """
+    PostgreSQL bağlantısını kurar ve döndürür.
+    Bağlantı kurulamazsa None döner.
+    """
+    try:
+        conn = psycopg2.connect(
+            dbname="sinav_takvimi",
+            user="postgres",
+            password="1315",
+            host="localhost",
+            port="5432",
+            connect_timeout=10
+        )
+        return conn
+    except Exception as e:
+        QMessageBox.critical(None, "Bağlantı Hatası",
+                             f"Veritabanına bağlanılamadı:\n{e}")
+        return None
+
+
+# ------------------ 🗂️ ÖĞRENCİ LİSTESİ MENÜSÜ ------------------
+class OgrenciListesiPenceresi(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("🗂️ Öğrenci Listesi Menüsü")
+        self.setGeometry(400, 200, 650, 480)
+        self.setFont(QFont("Segoe UI", 10))
+
+        ana_layout = QVBoxLayout(self)
+
+        # 🔹 Arama Alanı
+        arama_layout = QHBoxLayout()
+        self.arama_input = QLineEdit()
+        self.arama_input.setPlaceholderText("Öğrenci Numarasını Girin...")
+        self.arama_input.setFont(QFont("Segoe UI", 11))
+
+        self.ara_buton = QPushButton("🔍 Ara")
+        self.ara_buton.clicked.connect(self.ogrenci_ara)
+
+        arama_layout.addWidget(self.arama_input)
+        arama_layout.addWidget(self.ara_buton)
+        ana_layout.addLayout(arama_layout)
+
+        # 🔹 Öğrenci Bilgisi
+        self.ogrenci_label = QLabel("Öğrenci: -")
+        self.ogrenci_label.setFont(QFont("Segoe UI", 12, QFont.Bold))
+        ana_layout.addWidget(self.ogrenci_label)
+
+        # 🔹 Ders Listesi
+        self.ders_listesi = QListWidget()
+        self.ders_listesi.setFont(QFont("Segoe UI", 10))
+        ana_layout.addWidget(self.ders_listesi)
+
+        # 🔹 Alt Butonlar
+        alt_layout = QHBoxLayout()
+
+        self.tum_buton = QPushButton("🧾 Tüm Öğrencileri Listele")
+        self.tum_buton.clicked.connect(self.tum_ogrencileri_listele)
+
+        self.temizle_buton = QPushButton("🗑️ Temizle")
+        self.temizle_buton.clicked.connect(self.temizle)
+
+        self.kapat_buton = QPushButton("🚪 Kapat")
+        self.kapat_buton.clicked.connect(self.close)
+
+        alt_layout.addWidget(self.tum_buton)
+        alt_layout.addWidget(self.temizle_buton)
+        alt_layout.addWidget(self.kapat_buton)
+        ana_layout.addLayout(alt_layout)
+
+        # 🌙 Ortak stil yükle
+        with open("style.qss", "r") as f:
+            self.setStyleSheet(f.read())
+
+    # ------------------ 🔍 Öğrenci Arama ------------------
+
+    def ogrenci_ara(self):
+        ogr_no = self.arama_input.text().strip()
+        if not ogr_no:
+            QMessageBox.warning(
+                self, "Uyarı", "Lütfen bir öğrenci numarası giriniz!")
+            return
+
+        conn = get_db_connection()
+        if not conn:
+            return
+
+        try:
+            cur = conn.cursor()
+
+            # Şemayı açıkça belirt — her sorguda güvenli
+            cur.execute("""
+                SELECT ad_soyad, ogrenci_id 
+                FROM bilgisayar.ogrenci 
+                WHERE ogrenci_no = %s;
+            """, (ogr_no,))
+            row = cur.fetchone()
+
+            self.ders_listesi.clear()
+
+            if not row:
+                self.ogrenci_label.setText("Öğrenci: -")
+                QMessageBox.information(
+                    self, "Sonuç", "Bu numaraya ait öğrenci bulunamadı!")
+                return
+
+            ad_soyad, ogrenci_id = row
+            self.ogrenci_label.setText(f"Öğrenci: {ad_soyad}")
+
+            # 🔹 Bu öğrencinin aldığı dersleri getir
+            cur.execute("""
+                SELECT d.ders_adi, d.ders_kodu
+                FROM bilgisayar.ogrenci_ders od
+                JOIN bilgisayar.ders d ON od.ders_id = d.ders_id
+                WHERE od.ogrenci_id = %s
+                ORDER BY d.ders_kodu;
+            """, (ogrenci_id,))
+
+            dersler = cur.fetchall()
+
+            if not dersler:
+                self.ders_listesi.addItem(
+                    "📭 Bu öğrencinin kayıtlı dersi bulunamadı.")
+            else:
+                for ders_adi, ders_kodu in dersler:
+                    self.ders_listesi.addItem(
+                        f"{ders_adi} (Kodu: {ders_kodu})")
+
+        except Exception as e:
+            QMessageBox.critical(self, "Hata", f"Veritabanı hatası:\n{e}")
+        finally:
+            if conn:
+                conn.close()
+
+    # ------------------ 🧾 Tüm Öğrencileri Listele ------------------
+    def tum_ogrencileri_listele(self):
+        conn = get_db_connection()
+        if not conn:
+            return
+
+        try:
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT ogrenci_no, ad_soyad
+                FROM bilgisayar.ogrenci
+                ORDER BY ogrenci_no;
+            """)
+            rows = cur.fetchall()
+
+            self.ders_listesi.clear()
+            self.ogrenci_label.setText("Tüm Öğrenciler:")
+
+            if not rows:
+                self.ders_listesi.addItem("⚠️ Henüz öğrenci kaydı bulunmuyor.")
+            else:
+                for ogr_no, ad in rows:
+                    self.ders_listesi.addItem(f"{ogr_no} - {ad}")
+
+        except Exception as e:
+            QMessageBox.critical(self, "Hata", f"Veritabanı hatası:\n{e}")
+        finally:
+            conn.close()
+
+    # ------------------ 🗑️ Temizle ------------------
+    def temizle(self):
+        self.arama_input.clear()
+        self.ders_listesi.clear()
+        self.ogrenci_label.setText("Öğrenci: -")
+
+
+# ------------------ 🧪 Test Amaçlı Çalıştırma ------------------
+if __name__ == "__main__":
+    app = QApplication([])
+    win = OgrenciListesiPenceresi()
+    win.show()
+    app.exec()
+
+# -*- coding: utf-8 -*-
+# Ogrenci Excel -> PostgreSQL (bilgisayar şeması) toplu yükleme penceresi
+# PySide6 + psycopg2
+#
+# Özellikler:
+# - Esnek sütun eşleme (öğrenci no / ad soyad / sınıf / ders kodu vb. farklı yazımlar)
+# - ogrenci_no için UNIQUE constraint'i otomatik garanti eder
+# - ders_kodu normalizasyonu: blm-303, BLM 303, blm303 -> "blm303"
+# - Şema adları tam nitelikli: bilgisayar.ogrenci, bilgisayar.ders, bilgisayar.ogrenci_ders
+# - UPSERT (ON CONFLICT) ile öğrenci güncelleme, ogrenci_ders tekrarı engelleme
+# - Ayrıntılı hata günlüğü ve özet
+# - (İsteğe bağlı) bölüm bazlı önce sil-yükle modu
+#
+# Gerekli paketler:
+#   pip install psycopg2-binary PySide6 pandas openpyxl
+
+import re
+import sys
+import traceback
+import psycopg2
+import pandas as pd
+
+from psycopg2.extras import execute_batch
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QVBoxLayout, QLabel, QPushButton, QFileDialog,
+    QMessageBox, QTableWidget, QTableWidgetItem, QHBoxLayout, QCheckBox
+)
+from PySide6.QtGui import QFont
+
+
+# ---------- VERITABANI ----------
+
+def get_db_connection():
+    # Gerekirse burayı kendi ortamina göre güncelle
+    return psycopg2.connect(
+        dbname="sinav_takvimi",
+        user="postgres",
+        password="1315",
+        host="localhost",
+        port="5432",
+        application_name="OgrenciYukleyici"
+    )
+
+
+SCHEMA = "bilgisayar"
+
+
+def ensure_unique_constraint_ogrenci_no(conn):
+    """ogrenci_no sütununda UNIQUE yoksa oluşturur."""
+    with conn.cursor() as cur:
+        cur.execute(f"""
+            SELECT 1
+            FROM pg_constraint c
+            JOIN pg_class t ON t.oid = c.conrelid
+            JOIN pg_namespace n ON n.oid = t.relnamespace
+            WHERE n.nspname = %s
+              AND t.relname = 'ogrenci'
+              AND c.contype = 'u'
+              AND c.conname = 'ogrenci_no_unique';
+        """, (SCHEMA,))
+        exists = cur.fetchone() is not None
+
+        if not exists:
+            # Aynı isimli index/constraint yoksa ekle
+            # Not: IF NOT EXISTS doğrudan constraint için yok; katalogdan kontrol ettik.
+            cur.execute(f"""
+                DO $$
+                BEGIN
+                    IF NOT EXISTS (
+                        SELECT 1 FROM pg_constraint c
+                        JOIN pg_class t ON t.oid = c.conrelid
+                        JOIN pg_namespace n ON n.oid = t.relnamespace
+                        WHERE n.nspname = %s
+                          AND t.relname = 'ogrenci'
+                          AND c.contype = 'u'
+                          AND c.conname = 'ogrenci_no_unique'
+                    ) THEN
+                        ALTER TABLE {SCHEMA}.ogrenci
+                        ADD CONSTRAINT ogrenci_no_unique UNIQUE (ogrenci_no);
+                    END IF;
+                END$$;
+            """, (SCHEMA,))
+
+
+def ensure_foreign_keys(conn):
+    """ogrenci_ders için doğru FK'lar yoksa oluşturur (CASCADE)."""
+    with conn.cursor() as cur:
+        # ogrenci_id FK
+        cur.execute(f"""
+            SELECT 1
+            FROM pg_constraint c
+            JOIN pg_class t ON t.oid = c.conrelid
+            JOIN pg_namespace n ON n.oid = t.relnamespace
+            WHERE n.nspname = %s
+              AND t.relname = 'ogrenci_ders'
+              AND c.conname = 'ogrenci_ders_ogrenci_id_fkey';
+        """, (SCHEMA,))
+        if cur.fetchone() is None:
+            cur.execute(f"""
+                ALTER TABLE {SCHEMA}.ogrenci_ders
+                ADD CONSTRAINT ogrenci_ders_ogrenci_id_fkey
+                FOREIGN KEY (ogrenci_id) REFERENCES {SCHEMA}.ogrenci(ogrenci_id)
+                ON DELETE CASCADE ON UPDATE CASCADE;
+            """)
+
+        # ders_id FK
+        cur.execute(f"""
+            SELECT 1
+            FROM pg_constraint c
+            JOIN pg_class t ON t.oid = c.conrelid
+            JOIN pg_namespace n ON n.oid = t.relnamespace
+            WHERE n.nspname = %s
+              AND t.relname = 'ogrenci_ders'
+              AND c.conname = 'ogrenci_ders_ders_id_fkey';
+        """, (SCHEMA,))
+        if cur.fetchone() is None:
+            cur.execute(f"""
+                ALTER TABLE {SCHEMA}.ogrenci_ders
+                ADD CONSTRAINT ogrenci_ders_ders_id_fkey
+                FOREIGN KEY (ders_id) REFERENCES {SCHEMA}.ders(ders_id)
+                ON DELETE CASCADE ON UPDATE CASCADE;
+            """)
+
+
+def normalize_ders_kodu(s: str) -> str:
+    """Ders kodunu karşılaştırma için normalize eder: 'BLM-303 ' -> 'blm303'."""
+    s = (s or "").strip()
+    # A-Z / a-z / 0-9 dışını sil, tolower
+    return re.sub(r"[^A-Za-z0-9]", "", s).lower()
+
+
+def flexible_column(df: pd.DataFrame, names):
+    """names: olası başlık varyasyonları listesi; df.columns (lower) içinde ilk eşleşeni döndür."""
+    for n in names:
+        if n in df.columns:
+            return n
+    return None
+
+
+# ---------- UI ----------
+
+class OgrenciYuklePenceresi(QWidget):
+    def __init__(self, bolum_id: int, rol="koordinator"):
+        super().__init__()
+        self.bolum_id = bolum_id
+        self.rol = rol
+        self.df: pd.DataFrame | None = None
+
+        self.setWindowTitle("👩‍🎓 Öğrenci Listesi Yükle")
+        self.setGeometry(250, 180, 900, 560)
+
+        root = QVBoxLayout()
+
+        baslik = QLabel("👩‍🎓 Excel'den Öğrenci Listesi Yükleme")
+        baslik.setFont(QFont("Arial", 16, QFont.Bold))
+        root.addWidget(baslik)
+
+        aciklama = QLabel(
+            "Excel sütunları otomatik tanınır (büyük/küçük harf fark etmez).\n"
+            "Beklenen sütunlar:\n"
+            " • Öğrenci No  • Ad Soyad  • Sınıf  • Ders Kodu (veya Ders)\n"
+            "Not: Aynı öğrencinin birden çok dersi tekil satırlarda olabilir."
+        )
+        aciklama.setWordWrap(True)
+        root.addWidget(aciklama)
+
+        topbar = QHBoxLayout()
+        self.btn_dosya = QPushButton("📂 Excel Dosyası Seç")
+        self.btn_dosya.clicked.connect(self.dosya_sec)
+        topbar.addWidget(self.btn_dosya)
+
+        self.chk_once_sil = QCheckBox(
+            "Bu bölüme ait eski öğrenci ve ilişkileri temizle (önerilir)")
+        self.chk_once_sil.setChecked(True)
+        topbar.addWidget(self.chk_once_sil)
+
+        root.addLayout(topbar)
+
+        self.tablo = QTableWidget()
+        root.addWidget(self.tablo)
+
+        self.btn_kaydet = QPushButton("💾 Veritabanına Kaydet")
+        self.btn_kaydet.clicked.connect(self.veritabani_kaydet)
+        root.addWidget(self.btn_kaydet)
+
+        self.setLayout(root)
+        # 🌙 Ortak stil yükle
+        with open("style.qss", "r") as f:
+            self.setStyleSheet(f.read())
+
+    # --- EXCEL YÜKLE ---
+
+    def dosya_sec(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Excel Dosyası Seç", "", "Excel Dosyaları (*.xlsx *.xls)"
+        )
+        if not path:
+            return
+
+        try:
+            df = pd.read_excel(path)
+        except Exception as e:
+            QMessageBox.critical(self, "Hata", f"Excel okunamadı:\n{e}")
+            return
+
+        df = df.fillna("")
+        df.columns = [str(c).strip().lower() for c in df.columns]
+
+        # Esnek sütun eşleme
+        col_ogrno = flexible_column(df, [
+            "öğrenci no", "ogrenci no", "ogrenci_no", "ogrencino", "no", "ogr no", "ogrenci-numarasi", "ogrenci numarasi"
+        ])
+        col_adsoyad = flexible_column(df, [
+            "ad soyad", "adi soyadi", "adsoyad", "isim", "öğrenci adı soyadı", "ogrenci adi soyadi", "ogrenci adi", "ogrenci soyadi"
+        ])
+        col_sinif = flexible_column(df, [
+            "sınıf", "sinif", "sınıfı", "ogrenci sinifi", "ogrenci sınıfı", "class"
+        ])
+        col_derskodu = flexible_column(df, [
+            "ders kodu", "derskodu", "ders", "kod", "ders kod", "ders_kodu", "ders-kodu"
+        ])
+
+        missing = []
+        if not col_ogrno:
+            missing.append("Öğrenci No")
+        if not col_adsoyad:
+            missing.append("Ad Soyad")
+        if not col_sinif:
+            missing.append("Sınıf")
+        if not col_derskodu:
+            missing.append("Ders Kodu (veya Ders)")
+
+        if missing:
+            QMessageBox.warning(self, "Uyarı",
+                                "Excel formatı hatalı!\nEksik başlıklar: " + ", ".join(missing))
+            return
+
+        # Standart kolon isimlerine indir
+        df_std = pd.DataFrame({
+            "ogrenci_no": df[col_ogrno].astype(str).str.strip(),
+            "ad_soyad": df[col_adsoyad].astype(str).str.strip(),
+            "sinif_raw": df[col_sinif].astype(str).str.strip(),
+            "ders_kodu_raw": df[col_derskodu].astype(str).str.strip(),
+        })
+
+        # Boş satırları ele
+        df_std = df_std[(df_std["ogrenci_no"] != "") &
+                        (df_std["ders_kodu_raw"] != "")]
+        df_std.reset_index(drop=True, inplace=True)
+
+        self.df = df_std
+
+        # Önizleme
+        self.tablo.setRowCount(len(self.df))
+        self.tablo.setColumnCount(len(self.df.columns))
+        self.tablo.setHorizontalHeaderLabels(list(self.df.columns))
+        for i in range(len(self.df)):
+            for j, col in enumerate(self.df.columns):
+                self.tablo.setItem(
+                    i, j, QTableWidgetItem(str(self.df.iloc[i, j])))
+
+        QMessageBox.information(
+            self, "Tamam", f"Excel yüklendi. Satır sayısı: {len(self.df)}")
+
+    # --- KAYDET ---
+    def veritabani_kaydet(self):
+        if self.df is None or self.df.empty:
+            QMessageBox.warning(
+                self, "Uyarı", "Önce geçerli bir Excel yükleyin!")
+            return
+
+        # sinif sayıya indir
+        df = self.df.copy()
+        df["sinif"] = df["sinif_raw"].apply(lambda s: int(
+            re.search(r"\d+", s).group()) if re.search(r"\d+", s) else None)
+        df["ders_kodu_norm"] = df["ders_kodu_raw"].apply(normalize_ders_kodu)
+
+        # toplu iş: transaction
+        conn = None
+        try:
+            conn = get_db_connection()
+            conn.autocommit = False
+
+            ensure_unique_constraint_ogrenci_no(conn)
+            ensure_foreign_keys(conn)
+
+            with conn.cursor() as cur:
+                if self.chk_once_sil.isChecked():
+                    # Bu bölüme ait öğrencilerin ogrenci_ders kayıtlarını ve öğrencileri sil
+                    cur.execute(f"""
+                        DELETE FROM {SCHEMA}.ogrenci_ders
+                        WHERE ogrenci_id IN (
+                            SELECT ogrenci_id FROM {SCHEMA}.ogrenci WHERE bolum_id = %s
+                        );
+                    """, (self.bolum_id,))
+                    cur.execute(
+                        f"DELETE FROM {SCHEMA}.ogrenci WHERE bolum_id = %s;", (self.bolum_id,))
+
+                # 1) Ogrencileri UPSERT
+                # Not: execute_batch ile hızlanır
+                upsert_sql = f"""
+                    INSERT INTO {SCHEMA}.ogrenci (ogrenci_no, ad_soyad, sinif, bolum_id)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (ogrenci_no) DO UPDATE
+                    SET ad_soyad = EXCLUDED.ad_soyad,
+                        sinif = EXCLUDED.sinif,
+                        bolum_id = EXCLUDED.bolum_id;
+                """
+                ogr_values = []
+                for _, r in df.iterrows():
+                    ogr_values.append((
+                        r["ogrenci_no"], r["ad_soyad"], r["sinif"], self.bolum_id
+                    ))
+                execute_batch(cur, upsert_sql, ogr_values, page_size=100)
+
+                # 2) Ders kodundan ders_id haritası
+                #   Tek seferde ders tablosunu çekip normalize ederek map kuruyoruz
+                cur.execute(f"""
+                    SELECT ders_id, LOWER(REPLACE(TRIM(ders_kodu), '-', '')) AS ders_kodu_key
+                    FROM {SCHEMA}.ders
+                    WHERE bolum_id = %s OR %s IS NULL
+                """, (self.bolum_id, None))
+                ders_rows = cur.fetchall()
+                ders_map = {}  # key -> ders_id
+                for ders_id, key in ders_rows:
+                    if key:
+                        ders_map[key] = ders_id
+
+                # 3) ogrenci_no -> ogrenci_id haritası
+                cur.execute(f"""
+                    SELECT ogrenci_id, ogrenci_no
+                    FROM {SCHEMA}.ogrenci
+                    WHERE bolum_id = %s;
+                """, (self.bolum_id,))
+                ogr_rows = cur.fetchall()
+                ogr_map = {no: oid for (oid, no) in ogr_rows}
+
+                # 4) ogrenci_ders ekleme (ON CONFLICT DO NOTHING için unique index gerekir)
+                #    Bu tabloya natural unique (ogrenci_id, ders_id) koyalım (yoksa).
+                cur.execute(f"""
+                    DO $$
+                    BEGIN
+                        IF NOT EXISTS (
+                            SELECT 1 FROM pg_class i
+                            JOIN pg_namespace n ON n.oid = i.relnamespace
+                            WHERE n.nspname = %s AND i.relname = 'uq_ogrenci_ders_ogr_ders'
+                        ) THEN
+                            CREATE UNIQUE INDEX uq_ogrenci_ders_ogr_ders
+                            ON {SCHEMA}.ogrenci_ders (ogrenci_id, ders_id);
+                        END IF;
+                    END$$;
+                """, (SCHEMA,))
+
+                insert_rel_sql = f"""
+                    INSERT INTO {SCHEMA}.ogrenci_ders (ogrenci_id, ders_id)
+                    VALUES (%s, %s)
+                    ON CONFLICT DO NOTHING;
+                """
+
+                rel_values = []
+                hatalar = []  # (satir_no, sebep)
+                for idx, r in df.iterrows():
+                    no = r["ogrenci_no"]
+                    key = r["ders_kodu_norm"]
+
+                    if not no or not key:
+                        # zaten boşlar filtrelendi ama yine de
+                        continue
+
+                    ogr_id = ogr_map.get(no)
+                    ders_id = ders_map.get(key)
+
+                    if ogr_id is None:
+                        hatalar.append(
+                            (idx + 2, f"Öğrenci bulunamadı (no={no})"))
+                        continue
+                    if ders_id is None:
+                        hatalar.append(
+                            (idx + 2, f"Ders bulunamadı (kod={r['ders_kodu_raw']})"))
+                        continue
+
+                    rel_values.append((ogr_id, ders_id))
+
+                if rel_values:
+                    execute_batch(cur, insert_rel_sql,
+                                  rel_values, page_size=200)
+
+            conn.commit()
+
+            # Özet
+            if len(hatalar) == 0:
+                QMessageBox.information(
+                    self, "Başarılı", "✅ Tüm öğrenciler ve ders ilişkileri başarıyla kaydedildi!")
+            else:
+                # İlk 15 hatayı göster
+                shown = "\n".join(
+                    [f"Satır {s}: {why}" for s, why in hatalar[:15]])
+                extra = "" if len(
+                    hatalar) <= 15 else f"\n(+{len(hatalar)-15} benzer hata daha)"
+                QMessageBox.warning(
+                    self,
+                    "Kısmi Hata",
+                    f"[UYARI] Bazı kayıtlar atlandı: {len(hatalar)}\n\n{shown}{extra}"
+                )
+
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            tb = traceback.format_exc(limit=3)
+            QMessageBox.critical(
+                self, "Hata", f"Veri kaydı sırasında hata oluştu:\n{e}\n\n{tb}")
+        finally:
+            if conn:
+                conn.close()
+
+
+# ---- Tek başına çalıştırma için basit demo ----
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    # Ör: Bilgisayar Müh. bolum_id=1
+    w = OgrenciYuklePenceresi(bolum_id=1, rol="koordinator")
+    w.show()
+    sys.exit(app.exec())
+
+# -*- coding: utf-8 -*-
+import psycopg2
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QLabel, QPushButton,
+    QTableWidget, QTableWidgetItem, QMessageBox, QDialog,
+    QGraphicsScene, QGraphicsView, QComboBox
+)
+from PySide6.QtGui import QFont, QIcon, QColor
+from PySide6.QtCore import Qt
+from derslik_penceresi import DerslikPenceresi, get_db_connection
+from collections import defaultdict
+from PySide6.QtWidgets import QGraphicsView, QCheckBox, QVBoxLayout, QDialog, QMessageBox
+from PySide6.QtGui import QPainter, QKeySequence, QShortcut
+
+# oturma_plani_penceresi.py'nin en üstüne ekle
+global_scene_dict = {}
+# ogrenci_bilgileri_ekle(scene, sinav_id) çağrısından sonra:
+
+# ------------------ VERİTABANI BAĞLANTISI ------------------
+
+
+def get_db_connection():
+    """PostgreSQL veritabanı bağlantısı kurar."""
+    try:
+        conn = psycopg2.connect(
+            dbname="sinav_takvimi",
+            user="postgres",
+            password="1315",
+            host="localhost",
+            port="5432"
+        )
+        print("Veritabanı bağlantısı başarılı.")
+        return conn
+    except Exception as e:
+        print(f"Veritabanı bağlantı hatası: {e}")
+        return None
+
+
+# SCHEMA'nın tanımlı olduğundan emin olmalıyız
+SCHEMA = "bilgisayar"  # Bu satırı kodda tanımlıyoruz
+
+
+def get_bolum_adi(conn, bolum_id: int) -> str:
+    """Bölüm adını döndürür."""
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT bolum_adi FROM {SCHEMA}.bolum WHERE bolum_id=%s;", (bolum_id,))
+            row = cur.fetchone()
+            if row:
+                return row[0]
+            else:
+                return f"#{bolum_id}"
+    except Exception as e:
+        print(f"Veritabanı hatası: {e}")
+        return f"#{bolum_id}"
+
+
+# ------------------ OTURMA PLANI PENCERESİ ------------------
+
+class OturmaPlaniPenceresi(QWidget):
+    """Sınav listesi ve oturma düzeni görüntüleme arayüzü."""
+
+    def __init__(self, bolum_id):
+        super().__init__()
+        self.bolum_id = bolum_id
+
+        # Veritabanı bağlantısı
+        conn = get_db_connection()
+
+        if conn:
+            # Bölüm adını almak için fonksiyonu çağırıyoruz
+            self.bolum_adi = get_bolum_adi(conn, self.bolum_id)
+        else:
+            self.bolum_adi = f"#{self.bolum_id}"
+
+        # DerslikPenceresi'ni başlatıyoruz, bolum_id'yi burada parametre olarak geçiriyoruz
+        self.derslik_penceresi = DerslikPenceresi(bolum_id=self.bolum_id)
+
+        # Pencere başlığını güncelliyoruz
+        self.setWindowTitle(f"🪑 {self.bolum_adi} Oturma Planı")
+        self.setWindowIcon(QIcon("icons/seat.png"))
+        self.setGeometry(400, 200, 950, 600)
+
+        # Ana layout
+        ana_layout = QVBoxLayout()
+
+        lbl_title = QLabel(f"{self.bolum_adi} - 📋 Tüm Sınavlar ve Derslikler")
+        lbl_title.setFont(QFont("Arial", 16, QFont.Bold))
+        lbl_title.setAlignment(Qt.AlignCenter)
+        ana_layout.addWidget(lbl_title)
+
+        # Tablo
+        self.table = QTableWidget()
+        self.table.setColumnCount(4)
+        self.table.setHorizontalHeaderLabels(
+            ["Sınav Adı", "Tarih", "Saat", "Derslik(ler)"]
+        )
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        ana_layout.addWidget(self.table)
+
+        # Yenile butonu
+        self.btn_yenile = QPushButton("🔄 Listeyi Yenile")
+        self.btn_yenile.clicked.connect(self.verileri_yukle)
+        ana_layout.addWidget(self.btn_yenile)
+
+        self.btn_toplu = QPushButton(
+            "🪑 Tüm Sınavlar İçin Oturma Planı Oluştur")
+        self.btn_toplu.clicked.connect(self.tum_oturma_planlarini_olustur)
+        ana_layout.addWidget(self.btn_toplu)
+
+        self.btn_pdf_main = QPushButton("📄 Oturma Planı PDF Oluştur")
+        self.btn_pdf_main.clicked.connect(self.pdf_secim_penceresi)
+        ana_layout.addWidget(self.btn_pdf_main)
+
+        self.setLayout(ana_layout)
+
+        # İlk veri yükleme
+        self.verileri_yukle()
+
+        # Tabloya çift tıklayınca oturma düzeni aç
+        self.table.itemDoubleClicked.connect(self.oturma_duzeni_goster)
+
+        print(">> DerslikPenceresi tipi:", type(self.derslik_penceresi))
+
+        # 🌙 Ortak stil yükle
+        with open("style.qss", "r") as f:
+            self.setStyleSheet(f.read())
+
+    def verileri_yukle(self):
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            # 🔹 Dinamik sorgu: her zaman güncel sinav ve derslik ilişkilerini çeker
+            cur.execute("""
+                SELECT 
+                    s.sinav_id,
+                    d.ders_adi,
+                    s.tarih,
+                    s.saat,
+                    COALESCE(
+                        STRING_AGG(DISTINCT dl.derslik_adi, ', ' ORDER BY dl.derslik_adi),
+                        '(derslik atanmamış)'
+                    ) AS derslikler
+                FROM bilgisayar.sinav s
+                JOIN bilgisayar.ders d ON s.ders_id = d.ders_id
+                LEFT JOIN bilgisayar.sinav_derslik sd ON s.sinav_id = sd.sinav_id
+                LEFT JOIN bilgisayar.derslik dl ON sd.derslik_id = dl.derslik_id
+                WHERE d.bolum_id = %s
+                GROUP BY s.sinav_id, d.ders_adi, s.tarih, s.saat
+                ORDER BY s.tarih, s.saat;
+            """, (self.bolum_id,))
+
+            veriler = cur.fetchall()
+            conn.close()
+
+            self.table.clearContents()
+            self.table.setRowCount(len(veriler))
+
+            for r, (sinav_id, ders_adi, tarih, saat, derslik_adi) in enumerate(veriler):
+                # 0: Sınav Adı
+                c0 = QTableWidgetItem(str(ders_adi))
+                # 🔴 sinav_id’yi görünmez taşıyıcı olarak UserRole’a yaz
+                c0.setData(Qt.UserRole, int(sinav_id))
+                self.table.setItem(r, 0, c0)
+
+                # 1: Tarih
+                self.table.setItem(r, 1, QTableWidgetItem(str(tarih)))
+                # 2: Saat
+                self.table.setItem(r, 2, QTableWidgetItem(str(saat)))
+                # 3: Derslik(ler)
+                self.table.setItem(r, 3, QTableWidgetItem(str(derslik_adi)))
+            print(f"[YENİLE] {len(veriler)} sınav listesi güncellendi.")
+
+        except Exception as e:
+            print(f"[HATA] Liste yenilemede hata: {e}")
+
+    def oturma_duzeni_goster(self, derslik_adi):
+        """Sınav seçildiğinde oturma düzenini (isimlerle birlikte) tek pencerede gösterir."""
+        r = self.table.currentRow()
+
+        if r < 0:
+            QMessageBox.warning(self, "Uyarı", "Lütfen bir sınav seçin.")
+            return
+
+        # 🔍 Debug: Tüm sütunlardaki metinleri sırayla yazdıralım
+        col_sayisi = self.table.columnCount()
+        print(f"[DEBUG] Seçilen satır: {r}, sütun sayısı: {col_sayisi}")
+        for c in range(col_sayisi):
+            hucre = self.table.item(r, c)
+            print(f"  → [{c}] {hucre.text() if hucre else None}")
+
+        # Tablo üzerinden doğru hücreden derslik adını al
+        # 4: "Derslik" sütunu (gerekirse değiştir)
+        derslik_item = self.table.item(r, 3)
+        derslik_adi = derslik_item.text() if derslik_item else "-"
+
+        sinav_id = self.table.item(r, 0).data(Qt.UserRole)
+        ders_adi = self.table.item(r, 0).text()
+        if sinav_id is None:
+            QMessageBox.warning(
+                self, "Hata", "Bu sınav için geçerli bir ID bulunamadı.")
+            return
+
+        try:
+            # 1️⃣ sinav_id → derslik_id artık sinav_derslik’ten alınır
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+            cur.execute("""
+                SELECT d.derslik_id
+                FROM sinav_derslik sd
+                JOIN derslik d ON sd.derslik_id = d.derslik_id
+                WHERE sd.sinav_id = %s;
+            """, (sinav_id,))
+            row = cur.fetchone()
+            conn.close()
+
+            if not row or row[0] is None:
+                QMessageBox.warning(
+                    self, "Uyarı", "Bu sınav için derslik bulunamadı.")
+                return
+
+            derslik_id = int(row[0])
+
+            # 2️⃣ Yeni sahne oluştur ve sınıf düzenini çiz
+            scene = QGraphicsScene()
+
+            print(f"[DEBUG] Scene kaydedildi: {derslik_adi}")
+            global_scene_dict[derslik_adi] = scene
+
+            print(f"[DEBUG] Toplam sahne sayısı: {len(global_scene_dict)}")
+
+            self.derslik_penceresi.oturma_duzeni_ciz(derslik_id, scene)
+
+            # 3️⃣ Aynı sahneye öğrencileri yerleştir
+            self.ogrenci_bilgileri_ekle(scene, sinav_id, derslik_adi)
+
+            # 4️⃣ Tek pencere oluştur
+            dialog = QDialog(self)
+            dialog.setWindowTitle(f"🪑 {ders_adi} - Oturma Düzeni")
+
+            # ESC ve F11 kısayolları
+            QShortcut(QKeySequence("Escape"), dialog, activated=dialog.close)
+
+            def toggle_full():
+                if dialog.isFullScreen():
+                    dialog.showNormal()
+                    dialog.resize(1900, 1030)
+                    dialog.move(10, 10)
+                else:
+                    dialog.showFullScreen()
+
+            QShortcut(QKeySequence("F11"), dialog, activated=toggle_full)
+
+            # Görünüm (View)
+            scene.setSceneRect(scene.itemsBoundingRect())
+            view = QGraphicsView(scene)
+            view.setStyleSheet("background-color: #f4f4f4;")
+            view.setRenderHint(QPainter.Antialiasing, True)
+            view.setResizeAnchor(QGraphicsView.AnchorViewCenter)
+            view.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+
+            # Layout
+            vbox = QVBoxLayout(dialog)
+            vbox.addWidget(view)
+
+            dialog.showNormal()
+            dialog.resize(1900, 1030)
+            dialog.move(10, 10)
+            dialog.exec()
+
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            QMessageBox.critical(
+                self, "Hata", f"Oturma düzeni görüntülenemedi:\n{e}")
+
+    def ogrenci_bilgileri_ekle(self, scene, sinav_id, derslik_adi):
+        """
+        Oturma düzenine öğrenci isimlerini seat_map'e göre sahneye ekler.
+        - 3’lü sıralarda orta koltuk (seat_idx=1) boş bırakılır.
+        - 2’li sıralarda sağ koltuk (seat_idx=1) boş bırakılır.
+        - Her öğrenci sadece 1 kez yazılır.
+        """
+        try:
+            # derslik_adi bir QLabel/QTableWidgetItem olabilir; stringe indir
+            if hasattr(derslik_adi, "text"):
+                derslik_adi = str(derslik_adi.text())
+            else:
+                derslik_adi = str(derslik_adi)
+            derslik_adi = derslik_adi.strip()
+
+            print(
+                f"[DEBUG] ogrenci_bilgileri_ekle -> sinav_id={sinav_id}, derslik_adi='{derslik_adi}'")
+
+            # 0) seat_map kontrolü (önce sınıf çizilmiş olmalı)
+            seat_map = getattr(self.derslik_penceresi, "seat_map", {})
+            if not seat_map:
+                print("[UYARI] seat_map boş; önce oturma düzeni çizilmelidir.")
+                return
+
+            # 1) DB bağlantısı
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            # 2) Bu SINAV ve BU DERSLİK için oturma planını çek
+            #    Parametreyle gelen derslik_adi KULLANILIYOR (artık ezmiyoruz!)
+            cur.execute("""
+                SELECT o.ogrenci_no, o.ad_soyad, op.sira, op.sutun
+                FROM oturma_plani op
+                JOIN ogrenci o ON o.ogrenci_id = op.ogrenci_id
+                WHERE op.sinav_id = %s
+                AND op.derslik_adi = %s
+                ORDER BY op.sira, op.sutun, o.ad_soyad;
+            """, (sinav_id, derslik_adi))
+            rows = cur.fetchall()
+            conn.close()
+
+            if not rows:
+                print(f"[DEBUG] Bu sınav/derslik için oturma planı bulunamadı.")
+                return
+
+            print(f"[DEBUG] {len(rows)} kayıt çekildi.")
+
+            # 3) Koltuk tipi -> aktif seat indexleri
+            koltuk_per_desk = getattr(
+                self.derslik_penceresi, "koltuk_per_desk", 2)
+            aktif_indices = [0, 2] if int(koltuk_per_desk) == 3 else [0]
+
+            # 4) (sıra,sütun) bazında grupla
+            from collections import defaultdict
+            buckets = defaultdict(list)
+            for ogr_no, ad_soyad, sira, sutun in rows:
+                if ad_soyad:
+                    buckets[(int(sira), int(sutun))].append(
+                        (str(ogr_no).strip(), str(ad_soyad).strip()))
+
+            # 5) Aynı öğrenciyi ikinci kez yazma
+            yazilan_ogrenciler = set()
+            placed = 0
+
+            # 6) İsimleri yerleştir
+            for (sira, sutun), kisi_list in buckets.items():
+                # Bu sıradaki aktif koltuk sayısı kadar koy
+                for n, (ogr_no, ad_soyad) in enumerate(kisi_list):
+                    if n >= len(aktif_indices):
+                        break
+                    if ogr_no in yazilan_ogrenciler:
+                        continue
+                    yazilan_ogrenciler.add(ogr_no)
+
+                    seat_idx = aktif_indices[n]
+                    key = (sira, sutun, seat_idx)
+                    if key not in seat_map:
+                        # Koltuk anahtarı yoksa atla
+                        continue
+
+                    x, y, w, h = seat_map[key]
+
+                    # İsim
+                    name_item = scene.addText(
+                        ad_soyad, QFont("Arial", 12, QFont.Bold))
+                    name_item.setDefaultTextColor(QColor(255, 0, 0))
+                    name_w = name_item.boundingRect().width()
+                    name_item.setPos(x + (w - name_w) / 2, y + (h - 20) / 2)
+
+                    # ID
+                    id_item = scene.addText(
+                        f" {ogr_no}", QFont("Arial", 10))
+                    id_item.setDefaultTextColor(QColor(255, 0, 0))
+                    id_w = id_item.boundingRect().width()
+                    id_item.setPos(x + (w - id_w) / 2, y + (h + 5) / 2)
+
+                    placed += 1
+
+            scene.update()
+            print(
+                f"[OK] {placed} öğrenci yerleştirildi (derslik='{derslik_adi}', sinav_id={sinav_id}).")
+
+        except Exception as e:
+            print(f"[HATA] Öğrenci bilgileri eklenemedi: {e}")
+            QMessageBox.critical(
+                self, "Hata", f"Öğrenci bilgileri eklenemedi:\n{e}")
+
+    def tum_oturma_planlarini_olustur(self):
+        """
+        Tüm dersler için:
+        - Dersi alan TÜM öğrencileri tek listede topla
+        - O derse ait TÜM sınav_id + derslikleri (kapasite büyükten küçüğe) sırayla tara
+        - Her derslikte yalnızca 'atanmamış' öğrencilerden kapasite kadar yerleştir
+        - Aynı öğrenci ikinci kez hiçbir sınıfa yazılmaz
+        """
+        from collections import defaultdict
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            # 1) Tüm dersleri (en az bir sınavı olan) alalım
+            cur.execute("""
+                SELECT DISTINCT d.ders_id, d.ders_adi, d.bolum_id
+                FROM sinav s
+                JOIN ders d ON d.ders_id = s.ders_id
+                ORDER BY d.ders_id;
+            """)
+            dersler = cur.fetchall()
+            if not dersler:
+                QMessageBox.warning(
+                    self, "Uyarı", "Veritabanında sınav kaydı bulunamadı.")
+                return
+
+            toplam_islenen_ders = 0
+            toplam_atanan_ogr = 0
+
+            for ders_id, ders_adi, bolum_id in dersler:
+                print(f"\n[DER S] {ders_adi} (ders_id={ders_id}) işleniyor...")
+
+                # 2) Bu dersi alan TÜM öğrencileri (tek liste) al
+                cur.execute("""
+                    SELECT o.ogrenci_id, o.ad_soyad
+                    FROM ogrenci o
+                    JOIN ogrenci_ders od ON od.ogrenci_id = o.ogrenci_id
+                    WHERE od.ders_id = %s
+                    ORDER BY o.ogrenci_id;
+                """, (ders_id,))
+                tum_ogrenciler = cur.fetchall()
+                if not tum_ogrenciler:
+                    print(
+                        f"[UYARI] {ders_adi} için öğrenci bulunamadı, atlanıyor.")
+                    continue
+
+                # 3) Bu derse ait TÜM sınav_id + derslikleri topla (kapasiteye göre sırala)
+                #    Not: sinav tablosunda her satır zaten bir derslik ile ilişkili
+                cur.execute("""
+                    SELECT 
+                        s.sinav_id,
+                        dl.derslik_id,
+                        dl.derslik_adi,
+                        dl.sira_sayisi,
+                        dl.sutun_sayisi,
+                        dl.oturma_tipi,
+                        COALESCE(dl.kapasite, 0) AS kapasite
+                    FROM sinav s
+                    JOIN sinav_derslik sd ON sd.sinav_id = s.sinav_id
+                    JOIN derslik dl ON dl.derslik_id = sd.derslik_id
+                    WHERE s.ders_id = %s
+                    ORDER BY
+                        CASE WHEN dl.kapasite IS NULL OR dl.kapasite = 0 THEN 0 ELSE dl.kapasite END DESC,
+                        dl.derslik_adi ASC;
+                """, (ders_id,))
+
+                sinav_derslikleri = cur.fetchall()
+                if not sinav_derslikleri:
+                    print(
+                        f"[UYARI] {ders_adi} için derslik/sınav bulunamadı, atlanıyor.")
+                    continue
+
+                # 3a) Kapasitesi 0/NULL olanlar için hesap (2'li -> [0], 3'lü -> [0,2])
+                def hesapla_kapasite(sira, sutun, oturma_tipi_text):
+                    if not sira or not sutun:
+                        return 0
+                    ot = str(oturma_tipi_text or "").strip()
+                    koltuk_per_desk = 3 if ot.startswith("3") else 2
+                    seat_indices = [0, 2] if koltuk_per_desk == 3 else [0]
+                    return sira * sutun * len(seat_indices)
+
+                # 4) Bu ders için mevcut oturma planlarını temizle (aynı dersin tüm sınavları)
+                cur.execute("""
+                    DELETE FROM oturma_plani
+                    WHERE sinav_id IN (SELECT sinav_id FROM sinav WHERE ders_id = %s);
+                """, (ders_id,))
+                print(f"[TEMİZLE] {ders_adi} için eski oturma planı silindi.")
+
+                # 5) Yerleştirme: öğrenciler tek kümeden sırayla, derslikler kapasite sırasıyla
+                atanmis = set()  # ogrenci_id kümesi
+                ogr_index = 0    # hızlı sıralı atama için ilave sayaç
+
+                # Koltuk koordinatlarını üretici
+                def seat_generator(sira_sayisi, sutun_sayisi, oturma_tipi_text):
+                    ot = str(oturma_tipi_text or "").strip()
+                    koltuk_per_desk = 3 if ot.startswith("3") else 2
+                    seat_indices = [0, 2] if koltuk_per_desk == 3 else [0]
+                    # Not: şemada seat_idx tutulmuyor; sira/sutun kolonlarına yazıyoruz.
+                    # Eğer ileri de seat_idx eklenirse burada genişletilebilir.
+                    for sira in range(1, (sira_sayisi or 0) + 1):
+                        for sutun in range(1, (sutun_sayisi or 0) + 1):
+                            for _ in seat_indices:
+                                yield (sira, sutun)
+
+                for (sinav_id, derslik_id, derslik_adi, sira_say, sutun_say, otur_tip, kap) in sinav_derslikleri:
+                    # Kapasiteyi netleştir
+                    kapasite = kap if kap and kap > 0 else hesapla_kapasite(
+                        sira_say, sutun_say, otur_tip)
+                    if kapasite <= 0:
+                        print(f"[SKIP] {derslik_adi} kapasite=0 -> atlanıyor.")
+                        continue
+
+                    # Bu derslik için atanacak öğrenci listesini oluştur (atanmamış olanlardan kapasite kadar)
+                    atanacaklar = []
+                    # Basit ve hızlı: sırayla ileriye doğru bak
+                    while len(atanacaklar) < kapasite and ogr_index < len(tum_ogrenciler):
+                        ogr_id, ad = tum_ogrenciler[ogr_index]
+                        ogr_index += 1
+                        if ogr_id not in atanmis:
+                            atanacaklar.append((ogr_id, ad))
+
+                    # Eğer sıranın sonuna geldik ama hâlâ kapasite boşsa,
+                    # baştan bir tarama yapıp (atanmamış kalanlar) dolduralım:
+                    # 🔁 Eğer hala kapasite boşsa, sadece yerleşmemiş öğrenciler arasından devam et
+                    if len(atanacaklar) < kapasite:
+                        kalan_ogrenciler = [
+                            (oid, ad) for oid, ad in tum_ogrenciler if oid not in atanmis]
+                        for ogr_id, ad in kalan_ogrenciler:
+                            if len(atanacaklar) >= kapasite:
+                                break
+                            atanacaklar.append((ogr_id, ad))
+
+                    if not atanacaklar:
+                        print(
+                            f"[BİTTİ] {ders_adi} için atanacak öğrenci kalmadı.")
+                        continue
+
+                    # Koltuk üret ve INSERT
+                    koltuklar = seat_generator(
+                        sira_say or 0, sutun_say or 0, otur_tip)
+                    eklenen = 0
+                    for (ogr_id, ad_soyad) in atanacaklar:
+                        try:
+                            sira, sutun = next(koltuklar)
+                        except StopIteration:
+                            # Koltuklar bitti, kapasite yanlış hesaplanmış olabilir
+                            break
+
+                        cur.execute("""
+                            INSERT INTO oturma_plani (sinav_id, ogrenci_id, derslik_adi, sira, sutun)
+                            VALUES (%s, %s, %s, %s, %s)
+                            ON CONFLICT DO NOTHING;
+                        """, (sinav_id, ogr_id, derslik_adi, sira, sutun))
+                        atanmis.add(ogr_id)
+                        toplam_atanan_ogr += 1
+                        eklenen += 1
+
+                    print(
+                        f"[ATAMA] ders={ders_adi} | sinav_id={sinav_id} | derslik={derslik_adi} | eklenen={eklenen}/{kapasite}")
+                    # 🔒 Yerleştirilen öğrenciler listeden çıkarılsın
+                    tum_ogrenciler = [
+                        (oid, ad) for oid, ad in tum_ogrenciler if oid not in atanmis]
+
+                    # Eğer tüm öğrenciler yerleştiyse bu ders için döngüyü bitirebiliriz
+                    if len(atanmis) >= len(tum_ogrenciler):
+                        print(
+                            f"[OK] {ders_adi} için TÜM öğrenciler yerleştirildi ({len(atanmis)}/{len(tum_ogrenciler)}).")
+
+                # Ders bazında özet
+                if len(atanmis) < len(tum_ogrenciler):
+                    kalan = len(tum_ogrenciler) - len(atanmis)
+                    print(
+                        f"[UYARI] {ders_adi}: {kalan} öğrenci kapasite yetersizliği nedeniyle atanamadı.")
+                else:
+                    print(
+                        f"[DER S-OK] {ders_adi}: {len(atanmis)} öğrenci yerleşti.")
+
+                toplam_islenen_ders += 1
+
+            conn.commit()
+            conn.close()
+
+            QMessageBox.information(
+                self, "Tamamlandı",
+                f"{toplam_islenen_ders} ders için oturma planı oluşturuldu.\n"
+                f"Toplam atanan öğrenci: {toplam_atanan_ogr}"
+            )
+            print(
+                f"[OK] {toplam_islenen_ders} ders işlendi, toplam {toplam_atanan_ogr} atama yapıldı.")
+
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            QMessageBox.critical(
+                self, "Hata", f"Oturma planları oluşturulamadı:\n{e}")
+
+        # --- Tüm sınavlar için oturma planı oluşturma tamamlandıktan sonra ---
+        print("\n[DOĞRULUK KONTROLÜ] Öğrenci yerleşim sayıları doğrulanıyor...")
+
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            # Her ders için kontrol
+            cur.execute("""
+                SELECT d.ders_id, d.ders_adi, COUNT(DISTINCT od.ogrenci_id) AS toplam_ogrenci
+                FROM ders d
+                JOIN ogrenci_ders od ON d.ders_id = od.ders_id
+                GROUP BY d.ders_id, d.ders_adi;
+            """)
+            ders_list = cur.fetchall()
+
+            for ders_id, ders_adi, toplam_ogr in ders_list:
+                # Bu dersin tüm sınavlarını bul
+                cur.execute("""
+                    SELECT s.sinav_id 
+                    FROM sinav s
+                    WHERE s.ders_id = %s;
+                """, (ders_id,))
+                sinavlar = [r[0] for r in cur.fetchall()]
+
+                if not sinavlar:
+                    continue
+
+                # Oturma planındaki toplam öğrenci sayısı
+                cur.execute("""
+                    SELECT COUNT(DISTINCT ogrenci_id)
+                    FROM oturma_plani
+                    WHERE sinav_id = ANY(%s);
+                """, (sinavlar,))
+                yerlesen = cur.fetchone()[0] or 0
+
+                # Karşılaştırma
+                if yerlesen == toplam_ogr:
+                    print(
+                        f"[OK] {ders_adi} → {yerlesen}/{toplam_ogr} öğrenci yerleşti ✅")
+                else:
+                    fark = toplam_ogr - yerlesen
+                    print(
+                        f"[UYARI] {ders_adi} → {yerlesen}/{toplam_ogr} yerleşti ❗ Eksik: {fark}")
+
+            conn.close()
+
+        except Exception as e:
+            print("[HATA] Yerleşim kontrolü sırasında hata oluştu:", e)
+
+    def pdf_olustur(self, sinav_id, ders_adi):
+        """Seçili derse ait oturma düzenlerini PDF olarak kaydeder."""
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib import colors
+        from reportlab.lib.units import mm
+        from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+        from reportlab.lib.styles import getSampleStyleSheet
+        import os
+
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            # 1️⃣ Derse ait tüm derslikleri al
+            cur.execute("""
+                SELECT DISTINCT op.derslik_adi
+                FROM oturma_plani op
+                JOIN sinav s ON s.sinav_id = op.sinav_id
+                WHERE s.sinav_id = %s
+                ORDER BY op.derslik_adi;
+            """, (sinav_id,))
+            derslikler = [r[0] for r in cur.fetchall()]
+
+            if not derslikler:
+                QMessageBox.warning(
+                    self, "Uyarı", "Bu derse ait oturma planı bulunamadı.")
+                return
+
+            # PDF yolu
+            file_name = f"oturma_plani_{ders_adi.replace(' ', '_')}.pdf"
+            pdf_yol = os.path.join(os.getcwd(), file_name)
+
+            doc = SimpleDocTemplate(pdf_yol, pagesize=A4)
+            elements = []
+            styles = getSampleStyleSheet()
+
+            for derslik in derslikler:
+                # 2️⃣ Her derslik için başlık
+                elements.append(
+                    Paragraph(f"<b>Oturma Planı - {ders_adi}</b>", styles["Title"]))
+                elements.append(
+                    Paragraph(f"Derslik: {derslik}", styles["Heading3"]))
+                elements.append(Spacer(1, 8))
+
+                # 3️⃣ Oturma planı satırlarını çek
+                cur.execute("""
+                    SELECT sira, sutun, o.ad_soyad, o.ogrenci_no
+                    FROM oturma_plani op
+                    JOIN ogrenci o ON o.ogrenci_id = op.ogrenci_id
+                    WHERE op.sinav_id = %s AND op.derslik_adi = %s
+                    ORDER BY op.sira, op.sutun;
+                """, (sinav_id, derslik))
+                rows = cur.fetchall()
+
+                if not rows:
+                    elements.append(
+                        Paragraph("⚠️ Bu derslik için oturma kaydı bulunamadı.", styles["Normal"]))
+                    elements.append(Spacer(1, 12))
+                    continue
+
+                # 4️⃣ Tablo oluştur
+                data = [["Sıra", "Sütun", "Öğrenci No", "Ad Soyad"]]
+                for sira, sutun, ad, no in rows:
+                    data.append([sira, sutun, no, ad])
+
+                table = Table(data, colWidths=[25*mm, 25*mm, 40*mm, 70*mm])
+                table.setStyle(TableStyle([
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.black),
+                    ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+                    ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                    ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ]))
+
+                elements.append(table)
+                elements.append(Spacer(1, 18))
+                elements.append(Paragraph("<hr/>", styles["Normal"]))
+
+            conn.close()
+            doc.build(elements)
+
+            QMessageBox.information(
+                self, "Başarılı", f"PDF oluşturuldu:\n{pdf_yol}")
+
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            QMessageBox.critical(self, "Hata", f"PDF oluşturulamadı:\n{e}")
+
+    def pdf_secim_penceresi(self):
+        """PDF oluşturulacak dersi seçmek için pencere açar."""
+        try:
+            dialog = QDialog(self)
+            dialog.setWindowTitle("📄 PDF İçin Ders Seçimi")
+            dialog.resize(400, 200)
+
+            vbox = QVBoxLayout(dialog)
+
+            combo = QComboBox()
+            vbox.addWidget(QLabel("PDF oluşturulacak dersi seç:"))
+            vbox.addWidget(combo)
+
+            # 🔹 Sadece sınavı olan dersleri getir
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+            cur.execute("""
+                SELECT DISTINCT d.ders_id, d.ders_adi
+                FROM ders d
+                JOIN sinav s ON d.ders_id = s.ders_id
+                ORDER BY d.ders_adi;
+            """)
+            for ders_id, ders_adi in cur.fetchall():
+                combo.addItem(ders_adi, ders_id)
+            conn.close()
+
+            # 🔸 Görsel dahil etme seçeneği
+            self.chk_gorsel = QCheckBox("Sınıf düzeni görselini PDF'e ekle")
+            self.chk_gorsel.setChecked(True)  # varsayılan: işaretli
+            vbox.addWidget(self.chk_gorsel)
+
+            # 🔸 PDF oluştur butonu
+            btn_olustur = QPushButton("📄 PDF Oluştur")
+            btn_olustur.setStyleSheet("font-weight: bold; padding: 6px;")
+            btn_olustur.clicked.connect(
+                lambda: self.pdf_olustur(
+                    combo.currentData(),
+                    combo.currentText(),
+                    self.chk_gorsel.isChecked()
+                )
+            )
+            vbox.addWidget(btn_olustur)
+
+            dialog.exec()
+
+        except Exception as e:
+            QMessageBox.critical(
+                self, "Hata", f"PDF seçim penceresi açılamadı:\n{e}")
+
+    def pdf_olustur(self, ders_id, ders_adi, gorsel_ekle=False):
+        """Seçilen derse ait TÜM dersliklerin oturma planlarını tek PDF'e kaydeder.
+        gorsel_ekle=True ise her dersliğin QGraphicsScene görüntüsü de PDF'e eklenir."""
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib import colors
+        from reportlab.lib.units import mm
+        from reportlab.platypus import (
+            SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer,
+            Image as RLImage, PageBreak
+        )
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.pdfbase import pdfmetrics
+        from reportlab.pdfbase.ttfonts import TTFont
+        from PySide6.QtWidgets import QGraphicsScene
+        from PySide6.QtGui import QImage, QPainter
+        from PySide6.QtCore import Qt
+        from PIL import Image
+        import os
+        import tempfile
+
+        pdfmetrics.registerFont(TTFont('Arial', 'C:/Windows/Fonts/arial.ttf'))
+        pdfmetrics.registerFont(
+            TTFont('Arial-Bold', 'C:/Windows/Fonts/arialbd.ttf'))
+
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            # Derse ait sınav ve derslikler
+            cur.execute("""
+                SELECT DISTINCT s.sinav_id, op.derslik_adi
+                FROM sinav s
+                JOIN oturma_plani op ON s.sinav_id = op.sinav_id
+                WHERE s.ders_id = %s
+                ORDER BY op.derslik_adi;
+            """, (ders_id,))
+            kayitlar = cur.fetchall()
+
+            if not kayitlar:
+                QMessageBox.warning(
+                    self, "Uyarı", f"{ders_adi} dersine ait oturma planı bulunamadı.")
+                return
+
+            pdf_yol = os.path.join(
+                os.getcwd(), f"oturma_plani_{ders_adi.replace(' ', '_')}.pdf")
+            doc = SimpleDocTemplate(pdf_yol, pagesize=A4)
+            elements, tmp_images = [], []
+            styles = getSampleStyleSheet()
+            for s in ("Normal", "Title", "Heading3"):
+                styles[s].fontName = "Arial"
+
+            tmp_dir = tempfile.mkdtemp(prefix="oturma_pdf_")
+
+            for idx, (sinav_id, derslik_adi) in enumerate(kayitlar):
+                elements += [
+                    Paragraph(
+                        f"<b>Oturma Planı - {ders_adi}</b>", styles["Title"]),
+                    Paragraph(f"Derslik: {derslik_adi}", styles["Heading3"]),
+                    Spacer(1, 8)
+                ]
+
+                cur.execute("""
+                    SELECT op.sira, op.sutun, o.ogrenci_no, o.ad_soyad
+                    FROM oturma_plani op
+                    JOIN ogrenci o ON o.ogrenci_id = op.ogrenci_id
+                    WHERE op.sinav_id = %s AND op.derslik_adi = %s
+                    ORDER BY op.sira, op.sutun;
+                """, (sinav_id, derslik_adi))
+                rows = cur.fetchall()
+
+                if not rows:
+                    elements += [Paragraph("⚠️ Bu derslik için kayıt bulunamadı.",
+                                           styles["Normal"]), Spacer(1, 12)]
+                else:
+                    data = [["Sıra", "Sütun", "Öğrenci No", "Ad Soyad"]
+                            ] + [list(map(str, r)) for r in rows]
+                    table = Table(data, colWidths=[25*mm, 25*mm, 40*mm, 70*mm])
+                    table.setStyle(TableStyle([
+                        ("FONTNAME", (0, 0), (-1, -1), "Arial"),
+                        ("FONTNAME", (0, 0), (-1, 0), "Arial-Bold"),
+                        ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
+                        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+                        ("ALIGN", (0, 0), (-1, -1), "CENTER")
+                    ]))
+                    elements += [table, Spacer(1, 10)]
+
+                # 🔹 Görsel ekleme
+                if gorsel_ekle:
+                    try:
+                        # Derslik ID bul
+                        cur.execute(
+                            "SELECT derslik_id FROM derslik WHERE derslik_adi = %s;", (derslik_adi,))
+                        row = cur.fetchone()
+                        derslik_id = row[0] if row else None
+                        print(
+                            f"[DEBUG] {derslik_adi} için derslik_id={derslik_id}")
+
+                        scene = QGraphicsScene()
+                        self.derslik_penceresi.oturma_duzeni_ciz(
+                            derslik_id, scene)
+                        self.ogrenci_bilgileri_ekle(
+                            scene, sinav_id, derslik_adi)
+                        scene.setSceneRect(scene.itemsBoundingRect())
+
+                        img_path = os.path.join(tmp_dir, f"{derslik_adi}.png")
+                        size = scene.sceneRect().size().toSize()
+                        w, h = max(800, size.width()), max(500, size.height())
+
+                        image = QImage(w, h, QImage.Format_ARGB32)
+                        image.fill(Qt.white)
+                        p = QPainter(image)
+                        scene.render(p)
+                        p.end()
+                        image.save(img_path)
+                        tmp_images.append(img_path)
+                        print(f"[DEBUG] PNG kaydedildi: {img_path}")
+
+                        # --- 📏 Otomatik ölçekleme ---
+                        max_w, max_h = A4  # sayfa boyutu (595 x 842 pt)
+                        with Image.open(img_path) as im:
+                            img_w, img_h = im.size
+                        scale = min((max_w - 80) / img_w,
+                                    (max_h - 150) / img_h)
+                        new_w, new_h = img_w * scale, img_h * scale
+
+                        elements += [RLImage(img_path, width=new_w,
+                                             height=new_h), Spacer(1, 12)]
+
+                    except Exception as ge:
+                        print(
+                            f"[UYARI] Görsel eklenemedi ({derslik_adi}): {ge}")
+
+                if idx < len(kayitlar) - 1:
+                    elements.append(PageBreak())
+
+            conn.close()
+            doc.build(elements)
+
+            # Geçici dosyaları temizle
+            for p in tmp_images:
+                try:
+                    if os.path.exists(p):
+                        os.remove(p)
+                except:
+                    pass
+            try:
+                os.rmdir(tmp_dir)
+            except:
+                pass
+
+            QMessageBox.information(
+                self, "Başarılı", f"PDF oluşturuldu:\n{pdf_yol}")
+
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            QMessageBox.critical(self, "Hata", f"PDF oluşturulamadı:\n{e}")
+
+# -*- coding: utf-8 -*-
+import psycopg2
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+
+
+# -------------------- Veritabanı bağlantısı --------------------
+def get_db_connection():
+    """PostgreSQL bağlantısı döndürür."""
+    try:
+        return psycopg2.connect(
+            dbname="sinav_takvimi",
+            user="postgres",
+            password="1315",
+            host="localhost",
+            port="5432"
+        )
+    except Exception as e:
+        print(" Veritabanı bağlantı hatası:", e)
+        return None
+
+
+# -------------------- Oturma Planlayıcı --------------------
+class OturmaPlanlayici:
+    def __init__(self, sinav_bilgisi, bolum_id=None):
+        """
+        sinav_bilgisi: (sinav_id, ders_adi, tarih, saat, derslik_adi)
+        bolum_id: isteğe bağlı, eğer dışarıdan verilirse bu kullanılacak
+        """
+        if not sinav_bilgisi or len(sinav_bilgisi) < 5:
+            raise ValueError("❌ Geçersiz sınav bilgisi gönderildi!")
+
+        # 1️⃣ Temel alanlar
+        try:
+            self.sinav_id = int(sinav_bilgisi[0]) if sinav_bilgisi[0] not in (
+                None, '', 'NULL') else None
+        except Exception:
+            self.sinav_id = None
+
+        self.ders_adi = sinav_bilgisi[1]
+        self.tarih = str(sinav_bilgisi[2])
+        self.saat = str(sinav_bilgisi[3])
+        self.ilk_derslik = sinav_bilgisi[4].strip()
+
+        self.ogrenciler = []
+        self.derslikler = []       # Artık birden fazla derslik destekleniyor
+        self.koordinatlar = []
+
+        # 2️⃣ Bölüm ID'yi öncelikle dışarıdan al
+        if bolum_id is not None:
+            self.bolum_id = bolum_id
+        else:
+            # 3️⃣ Dışarıdan verilmemişse sinav tablosundan otomatik bul
+            try:
+                conn = get_db_connection()
+                cur = conn.cursor()
+                cur.execute("SET search_path TO bilgisayar;")
+                cur.execute("""
+                    SELECT d.bolum_id
+                    FROM sinav s
+                    JOIN ders d ON s.ders_id = d.ders_id
+                    WHERE s.sinav_id = %s;
+                """, (self.sinav_id,))
+                row = cur.fetchone()
+                conn.close()
+
+                if row and row[0]:
+                    self.bolum_id = int(row[0])
+                else:
+                    self.bolum_id = 1  # varsayılan olarak Bilgisayar Müh.
+            except Exception as e:
+                print(f"[HATA] Bölüm ID alınamadı: {e}")
+                self.bolum_id = 1
+
+        print(
+            f"[DEBUG] OturmaPlanlayici başlatıldı -> sinav_id={self.sinav_id}, ders={self.ders_adi}, bolum_id={self.bolum_id}")
+        # 🌙 Ortak stil yükle
+        with open("style.qss", "r") as f:
+            self.setStyleSheet(f.read())
+
+    def verileri_yukle(self):
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute("SET search_path TO bilgisayar;")
+
+        # 1️⃣ Aynı derse ait tüm sınav_id'leri sırala
+        cur.execute("""
+            SELECT sinav_id 
+            FROM sinav 
+            WHERE ders_id = (SELECT ders_id FROM sinav WHERE sinav_id = %s)
+            ORDER BY sinav_id;
+        """, (self.sinav_id,))
+        tum_sinavlar = [row[0] for row in cur.fetchall()]
+
+        # 2️⃣ Tüm öğrencileri sırayla çek
+        cur.execute("""
+            SELECT o.ogrenci_id, o.ad_soyad
+            FROM ogrenci o
+            JOIN ogrenci_ders od ON o.ogrenci_id = od.ogrenci_id
+            WHERE od.ders_id = (SELECT ders_id FROM sinav WHERE sinav_id = %s)
+            ORDER BY o.ogrenci_id;
+        """, (self.sinav_id,))
+        tum_ogrenciler = cur.fetchall()
+
+        toplam = len(tum_ogrenciler)
+        sinav_sayisi = len(tum_sinavlar)
+        if sinav_sayisi == 0:
+            raise ValueError("Bu derse ait sınav kaydı yok.")
+
+        # 3️⃣ Öğrencileri eşit (veya neredeyse eşit) böl
+        bolum = toplam // sinav_sayisi
+        kalan = toplam % sinav_sayisi
+
+        # 4️⃣ Bu sınavın indexini bul
+        idx = tum_sinavlar.index(self.sinav_id)
+        basla = idx * bolum + min(idx, kalan)
+        bitis = basla + bolum + (1 if idx < kalan else 0)
+
+        self.ogrenciler = tum_ogrenciler[basla:bitis]
+        print(
+            f"[DEBUG] sinav_id={self.sinav_id} -> {len(self.ogrenciler)} öğrenci ({basla}-{bitis})")
+
+        conn.close()
+
+    # -------------------- Plan oluştur --------------------
+    def olustur_oturma_plani(self):
+        """
+        Öğrencileri, tek sınav (sinav_id) için atanmış tüm dersliklere kapasiteye göre sırayla yerleştirir.
+        Her öğrenci yalnızca bir derslikte yer alır.
+        """
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute("SET search_path TO bilgisayar;")
+
+        # --- Sınava kayıtlı öğrencileri al ---
+        cur.execute("""
+            SELECT o.ogrenci_id, o.ad_soyad
+            FROM ogrenci o
+            JOIN ogrenci_ders od ON o.ogrenci_id = od.ogrenci_id
+            WHERE od.ders_id = (
+                SELECT ders_id FROM sinav WHERE sinav_id = %s
+            )
+            ORDER BY o.ogrenci_id;
+        """, (self.sinav_id,))
+        self.ogrenciler = cur.fetchall()
+
+        toplam_ogr = len(self.ogrenciler)
+        ogr_index = 0
+        print(f"Toplam öğrenci sayısı: {toplam_ogr}")
+
+        # --- Bu sınava atanmış derslikleri getir ---
+        cur.execute("""
+            SELECT d.derslik_id, d.derslik_adi, d.sira_sayisi, d.sutun_sayisi,
+                d.oturma_tipi, COALESCE(d.kapasite, 0)
+            FROM sinav_derslik sd
+            JOIN derslik d ON sd.derslik_id = d.derslik_id
+            WHERE sd.sinav_id = %s
+            ORDER BY d.kapasite DESC, d.derslik_id ASC;
+        """, (self.sinav_id,))
+        self.derslikler = cur.fetchall()
+
+        if not self.derslikler:
+            print(f"[UYARI] Bu sınav için sinav_derslik kaydı yok — işlem atlandı.")
+            conn.close()
+            return
+
+        # --- Her dersliği sırayla doldur ---
+        for derslik_id, derslik_adi, sira_sayisi, sutun_sayisi, oturma_tipi, kapasite in self.derslikler:
+            if ogr_index >= toplam_ogr:
+                break
+
+            # 🔹 Koltuk tipi belirle (sadece 2’li ve 3’lü)
+            oturma_tipi_str = str(oturma_tipi or "").strip()
+            if oturma_tipi_str.startswith("3"):
+                koltuk_per_desk = 3
+                seat_indices = [0, 2]  # orta boş
+            else:
+                koltuk_per_desk = 2
+                seat_indices = [0]     # sağ boş
+
+            # 🔹 Kapasite null veya 0 ise otomatik hesapla
+            if not kapasite or kapasite <= 0:
+                kapasite = sira_sayisi * sutun_sayisi * len(seat_indices)
+
+            # 🔹 Bu sınıfa atanacak öğrenci sayısı
+            kalan = toplam_ogr - ogr_index
+            derslik_kapasite = min(kapasite, kalan)
+            derslik_ogrenciler = self.ogrenciler[ogr_index: ogr_index +
+                                                 derslik_kapasite]
+            ogr_index += derslik_kapasite
+
+            print(
+                f"{derslik_adi} ({oturma_tipi}) sınıfına {len(derslik_ogrenciler)} öğrenci atanıyor.")
+
+            # --- Koltuklara yerleştir ---
+            idx = 0
+            for sira in range(1, sira_sayisi + 1):
+                for sutun in range(1, sutun_sayisi + 1):
+                    for seat_index in seat_indices:
+                        if idx >= len(derslik_ogrenciler):
+                            break
+                        ogr_id, ad_soyad = derslik_ogrenciler[idx]
+                        idx += 1
+
+                        cur.execute("""
+                            INSERT INTO oturma_plani (sinav_id, ogrenci_id, derslik_adi, sira, sutun, seat_idx)
+                            VALUES (%s, %s, %s, %s, %s, %s);
+                        """, (self.sinav_id, ogr_id, derslik_adi, sira, sutun, seat_index))
+
+                    if idx >= len(derslik_ogrenciler):
+                        break
+                if idx >= len(derslik_ogrenciler):
+                    break
+
+        conn.commit()
+        cur.close()
+        conn.close()
+        print(
+            f"Oturma planı tamamlandı. {ogr_index}/{toplam_ogr} öğrenci yerleştirildi.")
+
+    # -------------------- Veritabanına yaz --------------------
+    def kaydet_veritabani(self):
+        print(
+            f"[DEBUG] kaydet_veritabani çağrıldı -> sinav_id={self.sinav_id}")
+        if not self.sinav_id:
+            print(" sinav_id boş! Kayıt yapılmadı.")
+            return
+        if not self.koordinatlar:
+            print(" Kayıt edilecek öğrenci listesi boş.")
+            return
+
+        conn = get_db_connection()
+        if not conn:
+            print(" Veritabanına bağlanılamadı.")
+            return
+
+        cur = conn.cursor()
+        cur.execute("SET search_path TO bilgisayar;")
+
+        # Eski kayıtları sil
+        cur.execute("DELETE FROM oturma_plani WHERE sinav_id = %s;",
+                    (self.sinav_id,))
+
+        # Yeni kayıtları ekle
+        for ogr_id, _, derslik_adi, sira, sutun in self.koordinatlar:
+            cur.execute("""
+                INSERT INTO oturma_plani (sinav_id, ogrenci_id, derslik_adi, sira, sutun)
+                VALUES (%s, %s, %s, %s, %s);
+            """, (self.sinav_id, ogr_id, derslik_adi.strip(), sira, sutun))
+
+        conn.commit()
+        conn.close()
+        print(
+            f"[OK] {len(self.koordinatlar)} kayıt sinav_id={self.sinav_id} için kaydedildi.")
+
+    # -------------------- PDF oluştur --------------------
+    def pdf_olustur(self, dosya_adi="oturma_plani.pdf"):
+        if not self.koordinatlar:
+            print(" PDF oluşturulamadı: oturma planı yok.")
+            return
+
+        c = canvas.Canvas(dosya_adi, pagesize=A4)
+        c.setTitle(f"Oturma Planı - {self.ders_adi}")
+
+        x0, y0 = 50, 750
+        masa_gen, masa_yuk, bosluk = 40, 25, 10
+
+        for ogr_id, ad_soyad, derslik_adi, satir, sutun in self.koordinatlar:
+            x = x0 + (sutun - 1) * (masa_gen + bosluk)
+            y = y0 - (satir - 1) * (masa_yuk + bosluk)
+            c.rect(x, y, masa_gen, masa_yuk)
+            c.setFont("Helvetica", 6)
+            c.drawString(x + 3, y + 8, str(ogr_id))
+
+        c.setFont("Helvetica-Bold", 12)
+        c.drawString(50, 820, f"{self.ders_adi} - {self.tarih} {self.saat}")
+        c.save()
+        print(f"[OK] PDF oluşturuldu: {dosya_adi}")
+
+# -*- coding: utf-8 -*-
+import random
+from collections import defaultdict
+from PySide6.QtCore import QDate, QTime
+import psycopg2
+import sys
+from collections import defaultdict
+from collections import defaultdict, OrderedDict
+
+
+sys.stdout.reconfigure(encoding='utf-8')
+
+
+# ------------------ Veritabanı bağlantısı ------------------
+def get_db_connection():
+    """PostgreSQL bağlantısı oluşturur"""
+    return psycopg2.connect(
+        dbname="sinav_takvimi",
+        user="postgres",
+        password="1315",
+        host="localhost",
+        port="5432"
+    )
+
+
+# ------------------ Ana Planlayıcı ------------------
+
+
+class SinavPlanlayici:
+    def __init__(self, kisitlar):
+        self.kisitlar = kisitlar
+        self.dersler = []
+        self.derslikler = []
+        self.ogrenci_ders = defaultdict(list)
+        self.ders_to_ogr = defaultdict(list)
+        self.plan = []
+        self.hatalar = []
+
+        # 🌙 Ortak stil yükle
+        with open("style.qss", "r") as f:
+            self.setStyleSheet(f.read())
+
+    # ------------------ 1️⃣ Veritabanı Verilerini Yükle ------------------
+
+    def yukle_veriler(self):
+        conn = None
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            # --- Dersler ---
+            placeholders = ",".join(["%s"] * len(self.kisitlar["dersler"]))
+            cur.execute(f"""
+                SELECT ders_id, ders_adi, sinif, bolum_id
+                FROM ders
+                WHERE ders_adi IN ({placeholders});
+            """, tuple(self.kisitlar["dersler"]))
+            self.dersler = cur.fetchall()
+
+            # --- Derslikler ---
+            cur.execute("""
+                SELECT derslik_id, derslik_adi, kapasite, bolum_id
+                FROM derslik
+                ORDER BY kapasite DESC;
+            """)
+            self.derslikler = cur.fetchall()
+
+            # --- Öğrenci - Ders ilişkileri ---
+            cur.execute("SELECT ogrenci_id, ders_id FROM ogrenci_ders;")
+            self.ogrenci_ders.clear()
+            for ogr_id, ders_id in cur.fetchall():
+                self.ogrenci_ders[ogr_id].append(ders_id)
+
+            # --- Ters indeks: ders -> öğrenciler ---
+            self.ders_to_ogr.clear()
+            for ogr, ders_list in self.ogrenci_ders.items():
+                for d in ders_list:
+                    self.ders_to_ogr[d].append(ogr)
+
+        except Exception as e:
+            self.hatalar.append(f"[HATA] Veritabanı okuma hatası: {e}")
+        finally:
+            if conn:
+                conn.close()
+
+    # ------------------ 2️⃣ Sınav Planlama Motoru ------------------
+    def planla(self):
+        print("[TRACE] planla() başladı")
+        self.plan.clear()
+        self.hatalar.clear()
+        self.yukle_veriler()
+        islenmis_dersler = set()
+
+        if not self.dersler or not self.derslikler:
+            self.hatalar.append("[HATA] Ders veya derslik verisi bulunamadı.")
+            return
+
+        # --- Kısıtlar ---
+        bas = QDate.fromString(self.kisitlar["baslangic"], "yyyy-MM-dd")
+        bit = QDate.fromString(self.kisitlar["bitis"], "yyyy-MM-dd")
+        kapali = set(self.kisitlar.get("kapali_gunler", []))
+        sure = int(self.kisitlar.get("sure", 75))
+        bekleme = int(self.kisitlar.get("bekleme", 15))
+
+        # --- Tarih aralığı içinde sınav yapılabilir günleri oluştur ---
+        gunler = []
+        t = bas
+
+        # Türkçe ve İngilizce gün adları eşleştiriliyor
+        gun_map = {
+            "monday": "Pazartesi",
+            "tuesday": "Salı",
+            "wednesday": "Çarşamba",
+            "thursday": "Perşembe",
+            "friday": "Cuma",
+            "saturday": "Cumartesi",
+            "sunday": "Pazar"
+        }
+
+        # Kullanıcının seçtiği kapalı günleri normalize et
+        kapali_gunler = set(g.lower()
+                            for g in self.kisitlar.get("kapali_gunler", []))
+
+        while t <= bit:
+            gun_adi_en = t.toString("dddd").lower()
+            gun_adi_tr = gun_map.get(gun_adi_en, gun_adi_en).lower()
+            if gun_adi_tr not in kapali_gunler:
+                gunler.append(t)
+            else:
+                print(
+                    f"[SKIP] {gun_adi_tr.capitalize()} ({t.toString('yyyy-MM-dd')}) sınav yapılmayacak.")
+            t = t.addDays(1)
+
+        if not gunler:
+            self.hatalar.append(
+                "[HATA] Seçilen tarih aralığında sınav yapılabilecek gün yok!")
+            return
+
+        # --- Slotlar (10:00 - 19:00) ---
+        bas_saati, bit_saati = 10, 19
+        slotlar = []
+        dakika = bas_saati * 60
+        while dakika + sure <= bit_saati * 60:
+            h, m = divmod(dakika, 60)
+            slotlar.append(QTime(h, m))
+            dakika += (sure + bekleme)
+
+        if not slotlar:
+            self.hatalar.append(
+                "[HATA] Geçerli saat aralığında slot bulunamadı!")
+            return
+
+        # --- Planlama döngüsü ---
+        sinif_dersleri = defaultdict(list)
+        for ders_id, ad, sinif, bolum_id in self.dersler:
+            sinif_dersleri[sinif].append((ders_id, ad, bolum_id))
+
+        dolu_derslikler = set()
+        ogr_takvim = defaultdict(list)
+        def tm_str(qd): return qd.toString("yyyy-MM-dd")
+        def tt_str(qt): return qt.toString("HH:mm")
+
+        for sinif, ders_list in sinif_dersleri.items():
+            random.shuffle(ders_list)
+            for ders_id, ders_adi, bolum_id in ders_list:
+
+                if ders_id in islenmis_dersler:
+                    continue
+
+                ogrenciler = self.ders_to_ogr.get(ders_id, [])
+                if not ogrenciler:
+                    continue
+
+                adaylar = [(g, s) for g in gunler for s in slotlar]
+                random.shuffle(adaylar)
+                yerlesti = False
+
+                for g, s in adaylar:
+                    gstr, sstr = tm_str(g), tt_str(s)
+
+                    # Öğrenci çakışma kontrolü
+                    uygun_ogrenciler = []
+                    for ogr in ogrenciler:
+                        if not any(
+                            gt == gstr and abs(
+                                (s.hour() * 60 + s.minute()) -
+                                (int(st[:2]) * 60 + int(st[3:]))
+                            ) < bekleme
+                            for gt, st in ogr_takvim[ogr]
+                        ):
+                            uygun_ogrenciler.append(ogr)
+                    if not uygun_ogrenciler:
+                        continue
+
+                    # Derslik kapasite kontrolü
+                    kalan = len(uygun_ogrenciler)
+                    secilen = []
+                    for derslik_id, derslik_adi, kapasite, bolumX in self.derslikler:
+                        if bolumX != bolum_id:
+                            continue
+                        if (gstr, sstr, derslik_id) in dolu_derslikler:
+                            continue
+                        secilen.append((derslik_id, derslik_adi))
+                        dolu_derslikler.add((gstr, sstr, derslik_id))
+                        kalan -= kapasite
+                        if kalan <= 0:
+                            break
+                    if kalan > 0:
+                        continue
+
+                    # Yerleşim başarılı
+                    for ogr in uygun_ogrenciler:
+                        ogr_takvim[ogr].append((gstr, sstr))
+
+                    for _, d_adi in secilen:
+                        kayit = (gstr, sstr, ders_adi, d_adi)
+                        if kayit not in self.plan:
+                            self.plan.append(kayit)
+
+                    islenmis_dersler.add(ders_id)
+                    yerlesti = True
+                    break
+
+                if not yerlesti:
+                    self.hatalar.append(
+                        f"[UYARI] '{ders_adi}' dersi için uygun zaman veya derslik bulunamadı.")
+
+        # --- Veritabanına kaydet ---
+        self.plan.sort(key=lambda x: (x[0], x[1]))
+
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            # Eski kayıtları temizle
+            cur.execute("DELETE FROM sinav_derslik;")
+            cur.execute("DELETE FROM sinav;")
+            cur.execute("DELETE FROM oturma_plani;")
+            conn.commit()
+            print("[OK] Eski sınav ve derslik kayıtları temizlendi.")
+
+            # 1) self.plan -> aynı (tarih,saat,ders) için bir sınav, birden çok derslik
+            # self.plan elemanı: (gstr, sstr, ders_adi, derslik_adi)
+            # key: (gstr, sstr, ders_adi) -> [derslik_adi,...]
+            exam_groups = defaultdict(list)
+
+            for gstr, sstr, ders_adi, derslik_adi in self.plan:
+                exam_groups[(gstr, sstr, ders_adi)].append(derslik_adi)
+
+            # 2) Her benzersiz sınav için SINAV kaydını bir kez oluştur, tüm derslikleri sinav_derslik'e yaz
+            for (gstr, sstr, ders_adi), derslik_adlari in exam_groups.items():
+                # ders_id çek
+                cur.execute(
+                    "SELECT ders_id, bolum_id FROM ders WHERE ders_adi = %s;", (ders_adi,))
+                row = cur.fetchone()
+                if not row:
+                    print(f"[UYARI] Ders bulunamadı: {ders_adi}")
+                    continue
+                ders_id, bolum_id = row
+
+                # Bu sınava bağlanacak derslik_id listesini sırayla hazırla (tekrarı engelle)
+                unique_derslik_adlari = list(
+                    OrderedDict.fromkeys(derslik_adlari))
+                derslik_id_list = []
+                for d_adi in unique_derslik_adlari:
+                    cur.execute(
+                        "SELECT derslik_id FROM derslik WHERE derslik_adi = %s;", (d_adi,))
+                    dr = cur.fetchone()
+                    if dr:
+                        derslik_id_list.append((dr[0], d_adi))
+                    else:
+                        print(f"[UYARI] Derslik bulunamadı: {d_adi}")
+
+                if not derslik_id_list:
+                    print(
+                        f"[UYARI] '{ders_adi}' için derslik listesi boş, sınav eklenmedi.")
+                    continue
+
+                # Eğer sinav.derslik_id NOT NULL ise birincil dersliği sinav tablosuna yaz,
+                # yoksa NULL yazmak istiyorsan bu satırı uyarlayabilirsin.
+                primary_derslik_id = derslik_id_list[0][0]
+
+                # Aynı ders + tarih + saat varsa tekrar oluşturma (idempotent)
+                cur.execute("""
+                    SELECT sinav_id FROM sinav
+                    WHERE ders_id = %s AND tarih = %s AND saat = %s
+                    LIMIT 1;
+                """, (ders_id, gstr, sstr))
+                exist = cur.fetchone()
+
+                if exist:
+                    sinav_id = exist[0]
+                    print(
+                        f"[INFO] Var olan sınav bulundu: sinav_id={sinav_id} ({ders_adi} {gstr} {sstr})")
+                else:
+                    cur.execute("""
+                        INSERT INTO sinav (ders_id, derslik_id, tarih, saat)
+                        VALUES (%s, %s, %s, %s)
+                        RETURNING sinav_id;
+                    """, (ders_id, primary_derslik_id, gstr, sstr))
+                    sinav_id = cur.fetchone()[0]
+                    print(
+                        f"[ATAMA] sinav_id={sinav_id} oluşturuldu: {ders_adi} {gstr} {sstr}")
+
+                # Tüm derslikleri sinav_derslik’e yaz (tekrarları önle)
+                for derslik_id, d_adi in derslik_id_list:
+                    cur.execute("""
+                        INSERT INTO sinav_derslik (sinav_id, derslik_id)
+                        VALUES (%s, %s)
+                        ON CONFLICT DO NOTHING;
+                    """, (sinav_id, derslik_id))
+                    print(
+                        f"[ATAMA] sinav_id={sinav_id} için derslik eklendi: {d_adi}")
+
+            conn.commit()
+            conn.close()
+            print("[OK] Sınav planı başarıyla kaydedildi.")
+
+        except Exception as e:
+            print("[HATA] planla() sırasında hata:", e)
+
+    # ------------------ 3️⃣ Planı Döndür ------------------
+    def get_plan(self):
+        return self.plan, self.hatalar
+
+# -*- coding: utf-8 -*-
+import psycopg2
+import pandas as pd
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem,
+    QMessageBox, QHBoxLayout,
+)
+from PySide6.QtGui import QFont
+from PySide6.QtCore import QDate
+from sinav_planlama_algoritmasi import SinavPlanlayici
+
+
+# ------------------ Veritabanı bağlantısı ------------------
+def get_db_connection():
+    try:
+        return psycopg2.connect(
+            dbname="sinav_takvimi",
+            user="postgres",
+            password="1315",
+            host="localhost",
+            port="5432"
+        )
+    except Exception as e:
+        print("[HATA] Veritabanı bağlantısı başarısız:", e)
+        return None
+
+
+# =============================== SINAV PLANLAMA ===============================
+class SinavPlanlamaPenceresi(QWidget):
+    """
+    KısıtlarPenceresi’nden gelen verilerle sınav programını otomatik oluşturur.
+    Özellikler:
+      - Tarih/gün kısıtlarını uygular
+      - Öğrenci çakışmalarını engeller
+      - Kapasite kontrolü yapar
+      - Excel çıktısı oluşturur
+      - Sınav planını veritabanına kaydeder
+    """
+
+    def __init__(self, kisit_verileri):
+        super().__init__()
+        self.kisitlar = kisit_verileri
+        self.setWindowTitle("📅 Sınav Planlama")
+        self.setGeometry(250, 250, 950, 600)
+
+        self.dersler = kisit_verileri.get("dersler", [])
+        self.baslangic = QDate.fromString(
+            kisit_verileri.get("baslangic"), "yyyy-MM-dd")
+        self.bitis = QDate.fromString(
+            kisit_verileri.get("bitis"), "yyyy-MM-dd")
+        self.kapali_gunler = kisit_verileri.get("kapali_gunler", [])
+        self.sinav_turu = kisit_verileri.get("sinav_turu", "Vize")
+        # 🔹 Varsayılan sınav süresi (dk)
+        # Eğer kısıtlar penceresinden süre bilgisi geldiyse onu al, yoksa 75 dk
+        self.sure = self.kisitlar.get(
+            "sure", 75) if hasattr(self, "kisitlar") else 75
+        print(f"[INIT] Varsayılan sınav süresi: {self.sure} dk")
+
+        # ---------------- UI ----------------
+        ana = QVBoxLayout()
+        baslik = QLabel(f"📅 {self.sinav_turu} Sınav Programı")
+        baslik.setFont(QFont("Arial", 14, QFont.Bold))
+        ana.addWidget(baslik)
+
+        # --- Butonlar ---
+        h_btn = QHBoxLayout()
+        self.btn_otomatik = QPushButton("⚙️ Otomatik Program Oluştur")
+        self.btn_excel = QPushButton("📤 Excel’e Aktar")
+        self.btn_kaydet = QPushButton("💾 Sınav Programını Kaydet")
+        self.btn_kaydet.setEnabled(False)  # Başta pasif
+
+        h_btn.addWidget(self.btn_otomatik)
+        h_btn.addWidget(self.btn_excel)
+        h_btn.addWidget(self.btn_kaydet)
+        ana.addLayout(h_btn)
+
+        # --- Tablo ---
+        self.tablo = QTableWidget()
+        self.tablo.setColumnCount(5)
+        self.tablo.setHorizontalHeaderLabels(
+            ["Tarih", "Saat", "Ders Adı", "Derslik", "Süre (dk)"])
+        # Süreyi elle değiştirilebilir yap
+        self.tablo.setEditTriggers(QTableWidget.AllEditTriggers)
+        ana.addWidget(self.tablo)
+        self.setLayout(ana)
+
+        # --- Bağlantılar ---
+        self.btn_otomatik.clicked.connect(self.otomatik_planla)
+        self.btn_kaydet.clicked.connect(self.plan_kaydet)
+
+        self.plan = []  # plan verilerini saklayacağız
+
+        # 🌙 Ortak stil yükle
+        with open("style.qss", "r") as f:
+            self.setStyleSheet(f.read())
+
+    def otomatik_planla(self):
+        print("[TRACE] otomatik_planla() çağrıldı")
+
+        """Her derslik için ayrı sınav kaydı oluşturur (tam senkronize sürüm)."""
+        try:
+            print("\n[DEBUG] --- otomatik_planla başladı ---")
+
+            # 1️⃣ Planlayıcıyı başlat
+            from sinav_planlama_algoritmasi import SinavPlanlayici
+            print("[DEBUG] SinavPlanlayici başlatılıyor...")
+            planlayici = SinavPlanlayici(self.kisitlar)
+            planlayici.planla()
+            plan, hatalar = planlayici.get_plan()
+            print(
+                f"[DEBUG] Toplam plan kaydı: {len(plan)}, Hata sayısı: {len(hatalar)}")
+
+            # 2️⃣ Hataları kontrol et
+            if hatalar:
+                print("[HATA] Kısıt hataları:", hatalar)
+                QMessageBox.critical(self, "Kısıt Hatası", "\n".join(hatalar))
+                return
+
+            # 3️⃣ Planı tabloya yazdır
+            self.tablo.setRowCount(len(plan))
+            for i, (tarih, saat, ders_adi, derslik_adi) in enumerate(plan):
+                self.tablo.setItem(i, 0, QTableWidgetItem(str(tarih)))
+                self.tablo.setItem(i, 1, QTableWidgetItem(str(saat)))
+                self.tablo.setItem(i, 2, QTableWidgetItem(ders_adi))
+                self.tablo.setItem(i, 3, QTableWidgetItem(derslik_adi))
+                self.tablo.setItem(i, 4, QTableWidgetItem(str(self.sure)))
+            print("[DEBUG] Tablo dolduruldu.")
+
+            # 4️⃣ Veritabanı bağlantısını aç
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            # 5️⃣ Önce eski sınav ve atamaları temizle
+            cur.execute("DELETE FROM sinav_derslik;")
+            cur.execute("DELETE FROM sinav;")
+            conn.commit()
+            print("[OK] Eski sınav ve derslik kayıtları temizlendi.")
+
+            # 6️⃣ Tüm derslikleri kapasiteye göre sırala
+            cur.execute("""
+                SELECT derslik_id, derslik_adi, kapasite
+                FROM derslik
+                WHERE kapasite > 0
+                ORDER BY kapasite DESC;
+            """)
+            derslikler = cur.fetchall()
+            print(
+                f"[DEBUG] {len(derslikler)} derslik bulundu (kapasiteye göre sıralı).")
+
+            # 7️⃣ Plan verilerini kaydet (her derslik için ayrı sınav_id)
+            # Her ders sadece 1 kez işlensin (plan listesinde tekrarlananlar elenir)
+            unique_dersler = {}
+            for tarih, saat, ders_adi, _ in plan:
+                if ders_adi not in unique_dersler:
+                    unique_dersler[ders_adi] = (tarih, saat)
+
+            for ders_adi, (tarih, saat) in unique_dersler.items():
+                print(f"\n[DEBUG] Ders işleniyor: {ders_adi} ({tarih} {saat})")
+
+                # Ders_id'yi bul
+                cur.execute(
+                    "SELECT ders_id FROM ders WHERE ders_adi = %s;", (ders_adi,))
+                row = cur.fetchone()
+                if not row:
+                    print(f"[UYARI] Ders bulunamadı: {ders_adi}")
+                    continue
+                ders_id = row[0]
+
+                # Öğrenci sayısını al
+                cur.execute("""
+                    SELECT COUNT(*) 
+                    FROM ogrenci_ders od 
+                    WHERE od.ders_id = %s;
+                """, (ders_id,))
+                ogrenci_sayisi = cur.fetchone()[0]
+                print(
+                    f"[DEBUG] {ders_adi} dersinde {ogrenci_sayisi} öğrenci var.")
+
+                kalan = ogrenci_sayisi
+
+                # Her derslik için yeni sınav oluştur
+                for derslik_id, derslik_adi, kapasite in derslikler:
+                    if kalan <= 0:
+                        break
+                    # 🔹 Ders bazlı süreleri kısıtlardan çek
+                    ders_sureleri = self.kisitlar.get("ders_sureleri", {})
+
+                    # 🔹 Öncelikle kısıtlarda özel süre varsa onu al, yoksa DB veya default değeri kullan
+                    if ders_id in ders_sureleri:
+                        sure = ders_sureleri[ders_id]
+                    else:
+                        cur.execute(
+                            "SELECT sure FROM sinav WHERE ders_id = %s LIMIT 1;", (ders_id,))
+                        row = cur.fetchone()
+                        sure = row[0] if row else self.sure  # default 75
+
+                    cur.execute("""
+                        INSERT INTO sinav (ders_id, tarih, saat, sure)
+                        VALUES (%s, %s, %s, %s)
+                        RETURNING sinav_id;
+                    """, (ders_id, tarih, saat, sure))
+                    sinav_id = cur.fetchone()[0]
+
+                    # 2️⃣ O sınavı derslikle eşleştir
+                    cur.execute("""
+                        INSERT INTO sinav_derslik (sinav_id, derslik_id)
+                        VALUES (%s, %s)
+                        ON CONFLICT DO NOTHING;
+                    """, (sinav_id, derslik_id))
+
+                    kalan -= kapasite
+                    print(
+                        f"[ATAMA] sinav_id={sinav_id} -> {derslik_adi} ({kapasite}) eklendi, kalan: {max(kalan, 0)}")
+
+            conn.commit()
+            conn.close()
+
+            print("\n[OK] Tüm sınavlar ve derslik atamaları başarıyla oluşturuldu.")
+            QMessageBox.information(
+                self, "Tamamlandı",
+                "Her derslik için ayrı sınav oluşturuldu ve veritabanına kaydedildi."
+            )
+
+            # 8️⃣ Planı belleğe al
+            self.plan = plan
+            self.btn_kaydet.setEnabled(True)
+            print("[DEBUG] Plan belleğe kaydedildi, Kaydet butonu aktif.")
+
+        except Exception as e:
+            import traceback
+            print("\n[HATA][otomatik_planla] ->", e)
+            traceback.print_exc()
+            QMessageBox.critical(
+                self, "Hata", f"Otomatik planlama başarısız:\n{e}")
+
+    # ------------------ Yalnızca kontrol amaçlı plan_kaydet ------------------
+
+    def plan_kaydet(self):
+        print("[TRACE] plan_kaydet() çağrıldı")
+
+        """Veritabanındaki mevcut planı doğrular (yeniden kayıt yapmaz)."""
+        if not self.plan:
+            QMessageBox.warning(
+                self, "Uyarı", "Kaydedilecek sınav planı bulunamadı!")
+            return
+
+        try:
+            conn = get_db_connection()
+            cur = conn.cursor()
+            cur.execute("SET search_path TO bilgisayar;")
+
+            # 🔹 Kayıt sayılarını doğrula
+            cur.execute("SELECT COUNT(*) FROM sinav;")
+            sinav_sayisi = cur.fetchone()[0]
+            cur.execute("SELECT COUNT(*) FROM sinav_derslik;")
+            derslik_sayisi = cur.fetchone()[0]
+            conn.close()
+
+            print(
+                f"[OK] plan_kaydet doğrulama tamam: {sinav_sayisi} sınav, {derslik_sayisi} derslik ataması var.")
+            QMessageBox.information(
+                self,
+                "Bilgi",
+                f"Veritabanında {sinav_sayisi} sınav ve {derslik_sayisi} derslik ataması mevcut.\n"
+                "Yeni bir ekleme yapılmadı."
+            )
+
+        except Exception as e:
+            print(f"[HATA][plan_kaydet] -> {e}")
+            QMessageBox.critical(
+                self, "Hata", f"plan_kaydet çalıştırılamadı:\n{e}")
+
+/* 🌑 Genel tema ayarları */
+QWidget {
+    background-color: #0c1116;       /* daha yumuşak siyah ton */
+    color: #d8e8d8;                  /* açık yeşilimsi yazı */
+    font-family: "Segoe UI", Arial;
+    font-size: 12pt;
+}
+
+/* Başlıklar */
+QLabel#titleLabel {
+    font-size: 18pt;
+    font-weight: bold;
+    color: #73ff73;                  /* parlak yeşil başlık */
+    margin-bottom: 12px;
+}
+
+/* Alt başlıklar */
+QLabel[subheader="true"] {
+    font-size: 13pt;
+    font-weight: 500;
+    color: #9de69d;
+}
+
+/* Butonlar */
+QPushButton {
+    background-color: #1c3f1c;       /* koyu yeşil */
+    color: #d8f8d8;
+    border-radius: 10px;
+    border: 1px solid #3fa63f;
+    padding: 8px 14px;
+    font-weight: 500;
+}
+QPushButton:hover {
+    background-color: #2e6a2e;       /* hover: canlı yeşil */
+    border: 1px solid #66ff66;
+}
+QPushButton:pressed {
+    background-color: #153315;
+    border: 1px solid #99ff99;
+}
+
+/* Giriş alanları */
+QLineEdit, QComboBox, QPlainTextEdit, QDateEdit {
+    background-color: #0e1810;
+    color: #e0f0e0;
+    border: 1px solid #306630;
+    border-radius: 6px;
+    padding: 6px 8px;
+}
+QLineEdit:focus, QComboBox:focus {
+    border: 1px solid #63ff63;
+    background-color: #112211;
+}
+
+/* Tablo görünümü */
+QTableWidget {
+    background-color: #0f1910;
+    color: #e0f0e0;
+    gridline-color: #264d26;
+    selection-background-color: #174217;
+    selection-color: #b6ffb6;
+    border: 1px solid #2a5a2a;
+    border-radius: 8px;
+}
+QHeaderView::section {
+    background-color: #162416;
+    color: #91ff91;
+    font-weight: bold;
+    padding: 6px;
+    border: 1px solid #2a5a2a;
+}
+
+/* ComboBox menüsü */
+QComboBox QAbstractItemView {
+    background-color: #0f1910;
+    selection-background-color: #1a3c1a;
+    selection-color: #aaffaa;
+}
+
+/* Scrollbar */
+QScrollBar:vertical {
+    border: none;
+    background: #0f1910;
+    width: 10px;
+}
+QScrollBar::handle:vertical {
+    background: #2a5a2a;
+    border-radius: 5px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #3f8f3f;
+}
+
+/* CheckBox ve RadioButton */
+QCheckBox, QRadioButton {
+    color: #d8e8d8;
+}
+QCheckBox::indicator:checked, QRadioButton::indicator:checked {
+    background-color: #3fa63f;
+    border: 1px solid #73ff73;
+}
+
+/* Başlık çerçevesi */
+QFrame#headerFrame {
+    background-color: #101b12;
+    border-bottom: 1px solid #2e5c2e;
+    padding: 10px;
+}
+ /* Bilgi / hata kutuları */
+QMessageBox {
+    background-color: #0d1117;
+    color: #d0f0d0;
+    font-size: 12pt;
+    border: 1px solid #3f8f3f;
+}
+QMessageBox QLabel {
+    color: #aaffaa;
+}
+QMessageBox QPushButton {
+    background-color: #1a3c1a;
+    color: #cdeccc;
+    border: 1px solid #3f8f3f;
+    border-radius: 6px;
+    padding: 4px 10px;
+}
+QMessageBox QPushButton:hover {
+    background-color: #2e5c2e;
+}
+

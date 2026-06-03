@@ -1,0 +1,128 @@
+/* 🌑 Genel tema ayarları */
+QWidget {
+    background-color: #0c1116;       /* daha yumuşak siyah ton */
+    color: #d8e8d8;                  /* açık yeşilimsi yazı */
+    font-family: "Segoe UI", Arial;
+    font-size: 12pt;
+}
+
+/* Başlıklar */
+QLabel#titleLabel {
+    font-size: 18pt;
+    font-weight: bold;
+    color: #73ff73;                  /* parlak yeşil başlık */
+    margin-bottom: 12px;
+}
+
+/* Alt başlıklar */
+QLabel[subheader="true"] {
+    font-size: 13pt;
+    font-weight: 500;
+    color: #9de69d;
+}
+
+/* Butonlar */
+QPushButton {
+    background-color: #1c3f1c;       /* koyu yeşil */
+    color: #d8f8d8;
+    border-radius: 10px;
+    border: 1px solid #3fa63f;
+    padding: 8px 14px;
+    font-weight: 500;
+}
+QPushButton:hover {
+    background-color: #2e6a2e;       /* hover: canlı yeşil */
+    border: 1px solid #66ff66;
+}
+QPushButton:pressed {
+    background-color: #153315;
+    border: 1px solid #99ff99;
+}
+
+/* Giriş alanları */
+QLineEdit, QComboBox, QPlainTextEdit, QDateEdit {
+    background-color: #0e1810;
+    color: #e0f0e0;
+    border: 1px solid #306630;
+    border-radius: 6px;
+    padding: 6px 8px;
+}
+QLineEdit:focus, QComboBox:focus {
+    border: 1px solid #63ff63;
+    background-color: #112211;
+}
+
+/* Tablo görünümü */
+QTableWidget {
+    background-color: #0f1910;
+    color: #e0f0e0;
+    gridline-color: #264d26;
+    selection-background-color: #174217;
+    selection-color: #b6ffb6;
+    border: 1px solid #2a5a2a;
+    border-radius: 8px;
+}
+QHeaderView::section {
+    background-color: #162416;
+    color: #91ff91;
+    font-weight: bold;
+    padding: 6px;
+    border: 1px solid #2a5a2a;
+}
+
+/* ComboBox menüsü */
+QComboBox QAbstractItemView {
+    background-color: #0f1910;
+    selection-background-color: #1a3c1a;
+    selection-color: #aaffaa;
+}
+
+/* Scrollbar */
+QScrollBar:vertical {
+    border: none;
+    background: #0f1910;
+    width: 10px;
+}
+QScrollBar::handle:vertical {
+    background: #2a5a2a;
+    border-radius: 5px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #3f8f3f;
+}
+
+/* CheckBox ve RadioButton */
+QCheckBox, QRadioButton {
+    color: #d8e8d8;
+}
+QCheckBox::indicator:checked, QRadioButton::indicator:checked {
+    background-color: #3fa63f;
+    border: 1px solid #73ff73;
+}
+
+/* Başlık çerçevesi */
+QFrame#headerFrame {
+    background-color: #101b12;
+    border-bottom: 1px solid #2e5c2e;
+    padding: 10px;
+}
+ /* Bilgi / hata kutuları */
+QMessageBox {
+    background-color: #0d1117;
+    color: #d0f0d0;
+    font-size: 12pt;
+    border: 1px solid #3f8f3f;
+}
+QMessageBox QLabel {
+    color: #aaffaa;
+}
+QMessageBox QPushButton {
+    background-color: #1a3c1a;
+    color: #cdeccc;
+    border: 1px solid #3f8f3f;
+    border-radius: 6px;
+    padding: 4px 10px;
+}
+QMessageBox QPushButton:hover {
+    background-color: #2e5c2e;
+}

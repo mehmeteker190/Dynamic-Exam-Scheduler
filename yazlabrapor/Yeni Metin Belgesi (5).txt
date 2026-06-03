@@ -1,0 +1,78 @@
+bolum {
+	bolum_id serial pk null
+	bolum_adi character varying null def(100)
+}
+
+sinay_derslik {
+	id serial pk
+	sinav_id integer null
+	derslik_id integer null
+}
+
+ders {
+	ders_id serial pk
+	ders_kodu character varying null def(20)
+	ders_adi character varying null def(100)
+	sinif integer null
+	donem character varying null def(20)
+	bolum_id integer null > bolum.bolum_id
+	hoca_adi text null
+	ders_turu text null
+}
+
+ogrenci {
+	ogrenci_id serial pk
+	ogrenci_no character varying null def(20)
+}
+
+kullanici {
+	id serial pk
+	ad character varying null def(50)
+	soyad character varying null def(50)
+	ad_soyad character varying null def(100)
+	email character varying null def(255)
+	sinif integer null
+	bolum_id integer null
+	sifre_hash character varying null def(255)
+	rol character varying null def(20)
+}
+
+derslik {
+	sira_sayisi integer null
+	sutun_sayisi integer null
+	derslik_id serial pk
+	bolum_id integer null > bolum.bolum_id
+	derslik_adi character varying null def(100)
+	kapasite integer null
+	oturma_tipi character varying null def(20)
+	derslik_kodu character varying null def(64)
+}
+
+ogrenci_ders {
+	id serial pk
+	ogrenci_id integer null
+	ders_id integer null
+}
+
+sinav {
+	tarih date null
+	saat time without time zone null
+	sinav_id serial pk
+	ders_id integer null > ders.ders_id
+	derslik_id integer null > derslik.derslik_id
+	sure integer null
+}
+
+oturma_plani {
+	ogrenci_id integer null
+	plan_id serial pk
+	sinav_id integer null > sinav.sinav_id
+	derslik_adi character varying null def(100)
+	sira integer null
+	sutun integer null
+}
+
+bilgisayar {
+	sinay_derslik.id serial null
+	sinav_id integer null
+}
